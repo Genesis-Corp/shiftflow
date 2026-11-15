@@ -3,6 +3,8 @@ import { requireAutomationToken, automationUnauthorized } from '@/lib/auth';
 import { parseHumanforceCsv, validDate } from '@/lib/humanforceCsv.mjs';
 import { readAutomationBody, reconcileHumanforce, SYNC_PROTOCOL } from '@/lib/humanforceSync';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
+import { pruneOldShifts } from '@/lib/shiftRetention';
+import { localDateNow } from '@/lib/sms/config';
 
 export const maxDuration = 60;
 
@@ -28,5 +30,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Invalid CSV request.' }, { status: 422 });
   }
+  // Keep the table under the 1000-row cap: sync runs prune old history too.
+  if (body.dryRun === false) await pruneOldShifts(supabase, localDateNow());
   return reconcileHumanforce(body.date, parsed.entries, body.dryRun !== false);
 }
