@@ -6,6 +6,7 @@ import {
 } from '@/lib/shiftUtils';
 import { requireUser, unauthorized } from '@/lib/auth';
 import { localDateNow, localTimeNow } from '@/lib/sms/config';
+import { pruneOldShifts, retentionCutoff } from '@/lib/shiftRetention';
 
 export async function GET(req: NextRequest) {
   const user = await requireUser();
@@ -25,6 +26,10 @@ export async function GET(req: NextRequest) {
     .map((s: { id: string }) => s.id);
   if (staleIds.length) await supabase.from('shifts').delete().in('id', staleIds);
 
+  // Drop everything before last week so the 1000-row query cap is spent on
+  // last week, this week and the future rather than on old history.
+  await pruneOldShifts(supabase, nowDate);
+
   const { searchParams } = new URL(req.url);
   const date = searchParams.get('date');
   const status = searchParams.get('status');
@@ -36,6 +41,7 @@ export async function GET(req: NextRequest) {
       departments ( id, name, requires_supervisor, color ),
       assigned_staff:staff!assigned_staff_id ( id, name, age_group, role_type, birthday )
     `)
+    .gte('date', retentionCutoff(nowDate))
     .order('date')
     .order('start_time');
 
