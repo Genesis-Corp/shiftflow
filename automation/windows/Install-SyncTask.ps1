@@ -17,8 +17,11 @@ if ($Enable) {
     $status = Get-Content -LiteralPath (Join-Path $StateDirectory 'last-status.json') -Raw | ConvertFrom-Json
     if ($status.status -ne 'ok' -or !$status.dry_run -or $status.session_setup) { throw 'Roster preview did not succeed.' }
 }
-$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -StateDirectory "{1}" -NodePath "{2}" -Scheduled' -f $launcher, $StateDirectory, $NodePath
-$action = New-ScheduledTaskAction -Execute $engine -Argument $arguments -WorkingDirectory ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..')))
+$hostPath = Join-Path $env:SystemRoot 'System32/wscript.exe'
+$hiddenLauncher = Join-Path $PSScriptRoot 'Run-HiddenSync.vbs'
+$arguments = '//B //Nologo "{0}" "{1}" "{2}"' -f $hiddenLauncher, $StateDirectory, $NodePath
+$action = New-ScheduledTaskAction -Execute $hostPath -Argument $arguments -WorkingDirectory ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..')))
+
 $trigger = @('05:00','05:45','09:00','13:00') | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ }
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 90)

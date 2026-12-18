@@ -213,11 +213,9 @@ export async function main(env = process.env) {
   }
   const setupSession = env.SESSION_SETUP === 'true';
   if (setupSession && !env.HUMANFORCE_SESSION_FILE) throw new Error('Encrypted session destination is required.');
-  // Keep a verified session in the same normal browser mode used at setup.
-  // No verification controls, user agents or browser fingerprints are altered.
-  const savedSession = Boolean(env.HUMANFORCE_STORAGE_STATE);
-  const browser = await chromium.launch({ headless: !setupSession && !savedSession,
-    ...(savedSession && !setupSession && !config.dryRun ? { args: ['--start-minimized'] } : {}) });
+  // Scheduled and preview runs use the saved session in headless mode.
+  // Only explicit session setup opens a visible browser.
+  const browser = await chromium.launch({ headless: !setupSession });
   let stage = 'login';
   try {
     const context = await browser.newContext({ acceptDownloads: true, timezoneId: 'Australia/Perth', ...sessionOptions(env) });
