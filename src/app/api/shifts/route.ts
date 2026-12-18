@@ -2,73 +2,57 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import {
   requiresBreak, BREAK_DURATION_MINUTES, shiftDurationMinutes, MIN_SHIFT_MINUTES,
-  minutesUntil, MIN_COVERABLE_MINUTES,
+  canOfferShift,
 } from '@/lib/shiftUtils';
 import { requireUser, unauthorized } from '@/lib/auth';
 import { localDateNow, localTimeNow } from '@/lib/sms/config';
-import { pruneOldShifts, retentionCutoff } from '@/lib/shiftRetention';
+import { rosterPages } from '@/lib/rosterPages';
+import { retentionCutoff } from '@/lib/shiftRetention';
 
 export async function GET(req: NextRequest) {
   const user = await requireUser();
   if (!user) return unauthorized();
 
-  // Open shifts nobody ever covered used to sit around forever. Swept here,
-  // on every read, rather than on a schedule — no cron needed, and it can
-  // never go stale itself. Judged by time left until the shift ENDS, not
-  // its start — a no-show shift is exactly the case where the start time
-  // has already passed and it's still very much worth covering, so it
-  // stays right up until there's under 3 hours of it left either way.
+  // Reading a roster must never delete a shift. Keep expired offers in
+  // the roster and omit them only from the cover queue.
   const nowDate = localDateNow();
   const nowTime = localTimeNow();
-  const { data: openShifts } = await supabase.from('shifts').select('id, date, end_time').eq('status', 'open');
-  const staleIds = (openShifts ?? [])
-    .filter((s: { date: string; end_time: string }) => minutesUntil(s.date, s.end_time, nowDate, nowTime) < MIN_COVERABLE_MINUTES)
-    .map((s: { id: string }) => s.id);
-  if (staleIds.length) await supabase.from('shifts').delete().in('id', staleIds);
-
-  // Drop everything before last week so the 1000-row query cap is spent on
-  // last week, this week and the future rather than on old history.
-  await pruneOldShifts(supabase, nowDate);
-
   const { searchParams } = new URL(req.url);
   const date = searchParams.get('date');
   const status = searchParams.get('status');
 
-  let query = supabase
-    .from('shifts')
-    .select(`
-      *,
-      departments ( id, name, requires_supervisor, color ),
-      assigned_staff:staff!assigned_staff_id ( id, name, age_group, role_type, birthday )
-    `)
-    .gte('date', retentionCutoff(nowDate))
-    .order('date')
-    .order('start_time');
+  try {
+    const rows = await rosterPages((first, last) => {
+      let query = supabase
+        .from('shifts')
+        .select(`
+          *,
+          departments ( id, name, requires_supervisor, color ),
+          assigned_staff:staff!assigned_staff_id ( id, name, age_group, role_type, birthday )
+        `)
+        .gte('date', retentionCutoff(nowDate))
+        .order('date').order('start_time').order('id');
+      if (date) query = query.eq('date', date);
+      if (status) query = query.eq('status', status);
+      return query.range(first, last);
+    });
 
-  if (date) query = query.eq('date', date);
-  if (status) query = query.eq('status', status);
-
-  const { data, error } = await query;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  // A shift stays 'open' for its whole duration, including while a claim
-  // race for it is running — so the client needs to know which ones already
-  // have one, to stop a manager starting a second race on top of it.
-  const shiftIds = (data ?? []).map((s: { id: string }) => s.id);
-  const activeRaceByShift = new Map<string, string>();
-  if (shiftIds.length) {
-    const { data: activeRaces } = await supabase
-      .from('shift_claim_races').select('id, shift_id').eq('status', 'active').in('shift_id', shiftIds);
-    for (const r of (activeRaces ?? []) as { id: string; shift_id: string }[]) {
-      activeRaceByShift.set(r.shift_id, r.id);
+    const data = status === 'open' ? rows.filter(s => canOfferShift(s, nowDate, nowTime)) : rows;
+    // Only open shifts can have a live race. Bound URL length even for
+    // large rosters, and never present an unknown race as available.
+    const ids = data.filter(s => s.status === 'open').map(s => s.id);
+    const active = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += 100) {
+      const races = await supabase.from('shift_claim_races').select('id, shift_id')
+        .eq('status', 'active').in('shift_id', ids.slice(i, i + 100));
+      if (races.error) throw new Error('Could not check active claims.');
+      for (const race of races.data) active.set(race.shift_id, race.id);
     }
+    return NextResponse.json(data.map(s => ({ ...s, active_race_id: active.get(s.id) ?? null })),
+      { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : 'Could not load shifts.' }, { status: 503 });
   }
-
-  const withRaceInfo = (data ?? []).map((s: { id: string }) => ({
-    ...s, active_race_id: activeRaceByShift.get(s.id) ?? null,
-  }));
-
-  return NextResponse.json(withRaceInfo);
 }
 
 export async function POST(req: NextRequest) {

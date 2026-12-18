@@ -5,6 +5,9 @@ import {
   Plus, Pencil, Trash2, Coffee, Download, List, GanttChartSquare,
   History, ChevronLeft, ChevronRight, Camera, FileText, FileSpreadsheet, Thermometer, Clock, Filter, X,
 } from 'lucide-react';
+import RosterWeek from '@/components/RosterWeek';
+import { useRoster } from '@/components/AutomationFlagsBanner';
+import { perthToday } from '@/lib/rosterStatus';
 import Modal from '@/components/Modal';
 import ErrorBanner from '@/components/ErrorBanner';
 import UploadMenu from '@/components/UploadMenu';
@@ -16,7 +19,7 @@ import { postJson } from '@/lib/api';
 import { Shift, Department, Staff, SchoolHoliday, ReliabilityIncident } from '@/lib/types';
 import {
   formatDate, formatDuration, requiresBreak, BREAK_DURATION_MINUTES,
-  TIMELINE_START_HOUR, TIMELINE_END_HOUR, timelineBarPosition, formatHour12, addDays, isBirthday, todayStr,
+  TIMELINE_START_HOUR, TIMELINE_END_HOUR, timelineBarPosition, formatHour12, addDays, isBirthday,
   shiftDurationMinutes, MIN_SHIFT_MINUTES, DAYS, dayOfWeekFromDate, seniorCoversWholeShift,
   isSchoolTermWeekday, timeToMinutes, JUNIOR_SCHOOL_CUTOFF,
 } from '@/lib/shiftUtils';
@@ -125,9 +128,9 @@ function ShiftDayGroup({
   const splitShiftIds = new Set(splitShiftStaff.map(g => g.staff_id));
   return (
     <div className="card overflow-hidden">
-      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
-        <span className="font-semibold text-slate-800 text-sm">{formatDate(group.date)}</span>
-        <span className="badge-slate">{group.shifts.length}</span>
+      <div className="px-4 py-3 bg-[#162c46] text-white flex items-center gap-2">
+        <span className="font-semibold text-sm">{formatDate(group.date)}</span>
+        <span className="badge bg-white/15 text-white">{group.shifts.length} shifts</span>
       </div>
       {splitShiftStaff.length > 0 && (
         <div className="px-4 py-2.5 bg-amber-50/60 border-b border-amber-100 space-y-1.5">
@@ -153,7 +156,7 @@ function ShiftDayGroup({
       )}
       {groupByDepartment(group.shifts).map(dg => (
         <div key={dg.department_id} className="border-l-4" style={{ borderLeftColor: normalizeDeptColor(dg.color) }}>
-          <div className="px-4 py-1.5 bg-slate-50/60 border-b border-slate-100 flex items-center gap-2">
+          <div className="px-4 py-2 bg-slate-50/60 border-b border-slate-100 flex items-center gap-2">
             <span
               className="badge"
               style={{ backgroundColor: normalizeDeptColor(dg.color), color: deptTextColor(dg.color) }}
@@ -162,7 +165,7 @@ function ShiftDayGroup({
             </span>
           </div>
           <div className="table-scroll">
-          <table className="w-full text-sm">
+          <table className="w-full text-sm roster-table">
             <thead className="border-b border-slate-100">
               <tr>
                 {[
@@ -211,12 +214,12 @@ function ShiftDayGroup({
                       {isBday && <span title="Birthday today" className="ml-1">🎁</span>}
                     </td>
                     <td className="px-3 sm:px-4 py-3">
-                      <div className="flex gap-0.5 sm:gap-1">
+                      <div className="flex gap-0.5 sm:gap-1 roster-row-actions">
                         {s.assigned_staff_id && name && !splitShiftIds.has(s.assigned_staff_id) && (
                           <button
                             onClick={() => onCalledInSick({ staff_id: s.assigned_staff_id!, name, shifts: [s] })}
                             title="Called in sick — reopen this shift"
-                            className="btn-ghost p-1.5 text-amber-500"
+                            className="btn-ghost p-1.5 text-amber-700"
                           >
                             <Thermometer size={13} />
                           </button>
@@ -248,6 +251,10 @@ function ShiftDayGroup({
 }
 
 export default function ShiftsPage() {
+  const { today, revision } = useRoster();
+  const [focus, setFocus] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const request = useRef(0);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
@@ -255,8 +262,8 @@ export default function ShiftsPage() {
   const [loadError, setLoadError] = useState('');
   const [clearOpen, setClearOpen] = useState(false);
   const [clearScope, setClearScope] = useState<'range' | 'all'>('range');
-  const [clearFrom, setClearFrom] = useState(todayStr());
-  const [clearTo, setClearTo] = useState(todayStr());
+  const [clearFrom, setClearFrom] = useState(perthToday());
+  const [clearTo, setClearTo] = useState(perthToday());
   const [clearPhrase, setClearPhrase] = useState('');
   const [clearBusy, setClearBusy] = useState(false);
   const [clearError, setClearError] = useState('');
@@ -279,7 +286,7 @@ export default function ShiftsPage() {
   // Timeline is the one view that looks at a single day, so it gets its own
   // date + department, steppable without touching the network — everything
   // it needs is already in `shifts` once loaded.
-  const [timelineDate, setTimelineDate] = useState(todayStr());
+  const [timelineDate, setTimelineDate] = useState(perthToday());
   const [timelineDept, setTimelineDept] = useState('');
 
   const [form, setForm] = useState({
@@ -325,10 +332,11 @@ export default function ShiftsPage() {
   // that shift's row instead of its rostered start time.
   const [lateByShift, setLateByShift] = useState<Map<string, string>>(new Map());
 
-  // Load everything once. List/Past/Timeline are all just different slices
+  // Refresh the saved roster on resume or date rollover. List/Past/Timeline are all just different slices
   // of the same array — no per-view refetch, and stepping the timeline's day
   // is instant instead of a round trip.
   async function load() {
+    const token = ++request.current;
     setLoading(true);
     try {
       const [shiftsData, deptData, staffData, schoolHolidaysData, wagesData, lateIncidents] = await Promise.all([
@@ -339,6 +347,8 @@ export default function ShiftsPage() {
         fetchJson<{ public_holidays: { date: string }[] }>('/api/wages').catch(() => null),
         fetchJson<ReliabilityIncident[]>('/api/reliability?incident_type=late').catch(() => []),
       ]);
+      if (request.current !== token) return;
+      setLoaded(true);
       setShifts(shiftsData);
       setDepartments(deptData);
       setStaff(staffData.filter(s => s.active && !s.archived).sort((a, b) => a.name.localeCompare(b.name)));
@@ -350,12 +360,46 @@ export default function ShiftsPage() {
       ));
       setLoadError('');
     } catch (err) {
+      if (request.current !== token) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load shifts');
     }
     setLoading(false);
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, [today, revision]);
+
+  const lastToday = useRef(today);
+  useEffect(() => {
+    const previous = lastToday.current;
+    lastToday.current = today;
+    setTimelineDate(value => value === previous ? today : value);
+    setFocus(value => value && value < today ? today : value);
+  }, [today]);
+
+  const initialAction = useRef(false);
+  useEffect(() => {
+    if (!loaded || initialAction.current) return;
+    initialAction.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const date = params.get('date');
+    if (date && Array.from({ length: 7 }, (_, i) => addDays(today, i)).includes(date)) {
+      setFocus(date);
+      setTimelineDate(date);
+    }
+    if (params.get('add') === '1') openAdd();
+  }, [loaded, today]);
+
+  function chooseDay(date: string) {
+    setFocus(date);
+    setTimelineDate(date);
+    if (view !== 'timeline') {
+      setView('list');
+      setFilterDay('');
+    }
+  }
 
   /**
    * Queue up whatever was picked. Each source is one day in one department, so
@@ -371,7 +415,6 @@ export default function ShiftsPage() {
       return;
     }
 
-    const today = todayStr();
     setJobs(current => [
       ...current,
       ...files.map<QueuedRosterJob>((file, i) => ({
@@ -602,7 +645,7 @@ export default function ShiftsPage() {
 
   function openAdd() {
     const firstCreatable = departments.find(d => !d.excluded_from_claim_race) ?? departments[0];
-    setForm({ date: todayStr(), start_time: '09:00', end_time: '17:00', department_id: firstCreatable?.id ?? '', required_role: 'any', notes: '' });
+    setForm({ date: view === 'timeline' ? timelineDate : focus ?? today, start_time: '09:00', end_time: '17:00', department_id: firstCreatable?.id ?? '', required_role: 'any', notes: '' });
     setEditAssignedStaffId('');
     setSaveError('');
     setModal('add');
@@ -783,7 +826,7 @@ export default function ShiftsPage() {
    *  twice for the one day off. */
   async function calledInSick(group: { staff_id: string; name: string; shifts: Shift[] }) {
     const shiftWord = group.shifts.length > 1 ? `all ${group.shifts.length} shifts` : 'this shift';
-    if (!confirm(`Mark ${group.name} as called in sick and reopen ${shiftWord} today? Logged as one no-show.`)) return;
+    if (!confirm(`Mark ${group.name} as called in sick and reopen ${shiftWord} on ${formatDate(group.shifts[0].date)}? Logged as one no-show.`)) return;
     await Promise.all(group.shifts.map(s => fetch(`/api/shifts/${s.id}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'open', assigned_staff_id: null, excluded_staff_id: group.staff_id }),
@@ -830,8 +873,6 @@ export default function ShiftsPage() {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   }
 
-  const today = todayStr();
-
   // List: today onward. Past: everything before today, most recent day
   // first (reverse the day GROUPS, not the shifts inside each — morning
   // still comes before afternoon when you look at a past day).
@@ -843,8 +884,8 @@ export default function ShiftsPage() {
   ), [shifts, filterStaffId, filterDeptId, filterStatus, filterDay]);
 
   const futureGroups = useMemo(
-    () => groupByDate(filteredShifts.filter(s => s.date >= today)),
-    [filteredShifts, today]
+    () => groupByDate(filteredShifts.filter(s => focus ? s.date === focus : s.date >= today)),
+    [filteredShifts, today, focus]
   );
   const pastGroups = useMemo(
     () => [...groupByDate(filteredShifts.filter(s => s.date < today))].reverse(),
@@ -935,60 +976,13 @@ export default function ShiftsPage() {
     <div className="space-y-4" {...dropHandlers}>
       <DropOverlay active={dragging} label="Drop a roster photo, PDF or CSV to import" />
       {stage && <ProgressBar stage={stage} />}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Shifts</h1>
-          <p className="text-sm text-slate-500">{shifts.length} shifts total</p>
+          <p className="eyebrow">{formatDate(today)} · Perth</p>
+          <h1 className="page-title">Shifts</h1>
         </div>
-        <div className="flex gap-2 flex-wrap items-center">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-            <button
-              onClick={() => setView('list')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                view === 'list' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <List size={14} /> List
-            </button>
-            <button
-              onClick={() => setView('timeline')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                view === 'timeline' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <GanttChartSquare size={14} /> Daily Timeline
-            </button>
-            <button
-              onClick={() => setView('past')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                view === 'past' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <History size={14} /> Past
-            </button>
-          </div>
-
-          {view === 'timeline' && (
-            <>
-              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
-                <button onClick={() => setTimelineDate(d => addDays(d, -1))} className="p-2 text-slate-500 hover:bg-slate-50 rounded-l-lg" title="Previous day">
-                  <ChevronLeft size={16} />
-                </button>
-                <input
-                  type="date" value={timelineDate} onChange={e => setTimelineDate(e.target.value)}
-                  className="border-x border-slate-200 px-2 py-1.5 text-base sm:text-sm focus:outline-none"
-                />
-                <button onClick={() => setTimelineDate(d => addDays(d, 1))} className="p-2 text-slate-500 hover:bg-slate-50 rounded-r-lg" title="Next day">
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-              <select className="input w-auto" value={timelineDept} onChange={e => setTimelineDept(e.target.value)}>
-                <option value="">All Departments</option>
-                {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
-            </>
-          )}
-
+        <div className="flex gap-2 flex-wrap items-center roster-actions">
+          <button onClick={openAdd} className="btn-primary"><Plus size={16} /> Add shift</button>
           <UploadMenu
             disabled={busy}
             options={[
@@ -1025,32 +1019,91 @@ export default function ShiftsPage() {
               },
             ]}
           />
-          <button onClick={() => { setClearError(''); setClearOpen(true); }} disabled={busy || clearBusy || shifts.length === 0} className="btn-secondary text-red-700 disabled:opacity-50"><Trash2 size={14} /> Clear Shifts</button>
+          <button title="Clear saved shifts" onClick={() => { setClearError(''); setClearOpen(true); }} disabled={busy || clearBusy || shifts.length === 0} className="btn-ghost text-red-700 disabled:opacity-50"><Trash2 size={14} /> Clear</button>
           <button onClick={handleExport} className="btn-secondary"><Download size={14} /> Export</button>
-          <button onClick={openAdd} className="btn-primary"><Plus size={16} /> Add Shift</button>
+        </div>
+      </header>
+
+      <RosterWeek shifts={loaded ? shifts : null} selected={view === 'timeline' && timelineDate >= today && timelineDate <= addDays(today, 6) ? timelineDate : focus ?? today}
+        onSelect={chooseDay} loading={loading} onShifts />
+      <div className="flex flex-wrap gap-2 items-center justify-between">
+        <div className="flex gap-2 flex-wrap items-center">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 roster-tabs">
+            <button
+              onClick={() => { setView('list'); setFocus(null); }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                view === 'list' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <List size={14} /> List
+            </button>
+            <button
+              onClick={() => { setTimelineDate(focus ?? today); setView('timeline'); }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                view === 'timeline' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <GanttChartSquare size={14} /> Timeline
+            </button>
+            <button
+              onClick={() => { setView('past'); setFocus(null); }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                view === 'past' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <History size={14} /> Past
+            </button>
+          </div>
+
+          {view === 'timeline' && (
+            <>
+              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+                <button onClick={() => setTimelineDate(d => addDays(d, -1))} className="p-2 text-slate-500 hover:bg-slate-50 rounded-l-lg" title="Previous day">
+                  <ChevronLeft size={16} />
+                </button>
+                <input
+                  type="date" value={timelineDate} aria-label="Timeline date" onChange={e => { if (e.target.value) setTimelineDate(e.target.value); }}
+                  className="border-x border-slate-200 px-2 py-1.5 text-base sm:text-sm focus:outline-none"
+                />
+                <button onClick={() => setTimelineDate(d => addDays(d, 1))} className="p-2 text-slate-500 hover:bg-slate-50 rounded-r-lg" title="Next day">
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+              <select className="input w-auto" value={timelineDept} onChange={e => setTimelineDept(e.target.value)}>
+                <option value="">All Departments</option>
+                {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </>
+          )}
+
+          {view === 'list' && focus && (
+            <button className="btn-secondary text-xs" onClick={() => setFocus(null)}>
+              {formatDate(focus)} <X size={14} /> All upcoming
+            </button>
+          )}
         </div>
       </div>
 
       {view !== 'timeline' && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 uppercase tracking-wide">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 roster-filters">
+          <span className="hidden sm:flex items-center gap-1.5 text-xs font-semibold text-slate-500 uppercase tracking-wide">
             <Filter size={12} /> Filter
           </span>
-          <select className="input w-auto" value={filterStaffId} onChange={e => setFilterStaffId(e.target.value)}>
+          <select className="input w-auto" aria-label="Filter by person" value={filterStaffId} onChange={e => setFilterStaffId(e.target.value)}>
             <option value="">All Staff</option>
             {staff.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
-          <select className="input w-auto" value={filterDeptId} onChange={e => setFilterDeptId(e.target.value)}>
-            <option value="">All Departments</option>
+          <select className="input w-auto" aria-label="Filter by department" value={filterDeptId} onChange={e => setFilterDeptId(e.target.value)}>
+            <option value="">All depts</option>
             {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
-          <select className="input w-auto" value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
+          <select className="input w-auto" aria-label="Filter by status" value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
             <option value="">All Statuses</option>
             <option value="open">Open</option>
             <option value="covered">Covered</option>
             <option value="cancelled">Cancelled</option>
           </select>
-          <select className="input w-auto" value={filterDay} onChange={e => setFilterDay(e.target.value)}>
+          <select className="input w-auto" aria-label="Filter by weekday" value={filterDay} onChange={e => { setFilterDay(e.target.value); setFocus(null); }}>
             <option value="">All Days</option>
             {DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
           </select>
@@ -1064,10 +1117,10 @@ export default function ShiftsPage() {
 
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
 
-      {loading ? <p className="text-slate-400">Loading...</p> : loadError ? null : view === 'list' ? (
+      {loading && !loaded ? <p className="text-slate-500">Loading shifts…</p> : loadError && !loaded ? null : view === 'list' ? (
         <div className="space-y-4">
           {futureGroups.length === 0 && (
-            <div className="card"><p className="text-center text-slate-400 py-8">No upcoming shifts.</p></div>
+            <div className="card"><p className="text-center text-slate-400 py-8">{filtersActive ? 'No shifts match these filters.' : focus ? 'No saved shifts for ' + formatDate(focus) + '.' : 'No upcoming shifts.'}</p></div>
           )}
           {futureGroups.map(g => (
             <ShiftDayGroup key={g.date} group={g} onAdjust={openAdjust} onEdit={openEdit} onRemove={remove} onCalledInSick={calledInSick} onLate={openLate} lateByShift={lateByShift} />
@@ -1088,7 +1141,7 @@ export default function ShiftsPage() {
             {formatDate(timelineDate)}{timelineDept && ` · ${departments.find(d => d.id === timelineDept)?.name}`}
           </h2>
           {timelineShifts.length === 0 ? (
-            <p className="text-slate-400 text-center py-8">No shifts scheduled.</p>
+            <p className="text-slate-400 text-center py-8">{timelineDept ? 'No shifts match this department.' : 'No saved shifts for this date.'}</p>
           ) : (
             <div className="overflow-x-auto">
               <div className="min-w-[620px] sm:min-w-[900px]">

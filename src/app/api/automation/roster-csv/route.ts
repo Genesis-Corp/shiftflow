@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
     supabase.from('departments').select('id, name'),
   ]);
   const ready = !transaction.error && !audit.error;
-  return NextResponse.json({ protocol: SYNC_PROTOCOL, ready, departments: departments.data ?? [] }, { status: ready ? 200 : 503 });
+  return NextResponse.json({ protocol: SYNC_PROTOCOL, ready, supportsEmptyOnly: true, departments: departments.data ?? [] }, { status: ready ? 200 : 503 });
 }
 
 export async function POST(req: NextRequest) {
@@ -26,11 +26,12 @@ export async function POST(req: NextRequest) {
     body = await readAutomationBody(req, 2_100_000);
     if (!validDate(body?.date) || typeof body?.csv !== 'string') throw new Error('date and csv are required.');
     if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') throw new Error('dryRun must be boolean.');
+    if (body.emptyOnly !== undefined && typeof body.emptyOnly !== 'boolean') throw new Error('emptyOnly must be boolean.');
     parsed = parseHumanforceCsv(body.csv, body.date, process.env.HUMANFORCE_SITE || 'Phoenix / Spearwood');
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Invalid CSV request.' }, { status: 422 });
   }
-  // Keep the table under the 1000-row cap: sync runs prune old history too.
-  if (body.dryRun === false) await pruneOldShifts(supabase, localDateNow());
-  return reconcileHumanforce(body.date, parsed.entries, body.dryRun !== false);
+  // Only a normal scheduled apply should prune old history.
+  if (body.dryRun === false && !body.emptyOnly) await pruneOldShifts(supabase, localDateNow());
+  return reconcileHumanforce(body.date, parsed.entries, body.dryRun !== false, [], body.emptyOnly === true);
 }

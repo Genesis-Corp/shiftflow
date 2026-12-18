@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { LogOut, Settings } from 'lucide-react';
+import { LogOut, Settings, Zap } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 const links = [
@@ -36,10 +36,13 @@ export default function Navbar({ userEmail, userName }: { userEmail: string | nu
   const showNav = !onLoginPage && !!userEmail;
 
   return (
-    <nav className="bg-blue-700 text-white shadow-lg sticky top-0 z-40">
-      <div className="px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-1 h-14">
-          <span className="font-bold text-lg lg:mr-4 whitespace-nowrap">⚡ ShiftFlow</span>
+    <nav className="bg-[#11243d] text-white shadow-sm sticky top-0 z-40">
+      <div className="mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center gap-1 h-14 lg:h-16">
+          <Link href="/" className="flex items-center gap-2 text-xl font-bold tracking-tight lg:mr-3 xl:mr-6">
+            <span className="grid h-8 w-8 place-items-center rounded-[10px] bg-blue-600"><Zap size={19} fill="white" /></span>
+            ShiftFlow
+          </Link>
 
           {/* Full row from lg up — seven links plus the account controls need
               around 900px before they start colliding. Below that, the
@@ -48,12 +51,13 @@ export default function Navbar({ userEmail, userName }: { userEmail: string | nu
             <div className="hidden lg:flex items-center gap-1">
               {links.map(({ href, label }) => (
                 <Link
+                  aria-current={pathname === href ? 'page' : undefined}
                   key={href}
                   href={href}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors ${
+                  className={`px-2 xl:px-3 py-2 rounded-lg text-[13px] xl:text-sm font-medium whitespace-nowrap transition-colors ${
                     pathname === href
-                      ? 'bg-blue-900 text-white'
-                      : 'text-blue-100 hover:bg-blue-600'
+                      ? 'bg-white/15 text-white'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
                   }`}
                 >
                   {label}
@@ -64,14 +68,14 @@ export default function Navbar({ userEmail, userName }: { userEmail: string | nu
 
           {showNav && (
             <div className="ml-auto hidden lg:flex items-center gap-2 flex-shrink-0">
-              <span className="text-xs text-blue-100 truncate max-w-[14rem]" title={userEmail}>
+              <span className="hidden xl:block text-sm text-slate-200 truncate max-w-[9rem]" title={userEmail}>
                 {userName ?? userEmail}
               </span>
               <Link
                 href="/settings"
                 title="Settings"
                 className={`p-1.5 rounded-md transition-colors ${
-                  pathname === '/settings' ? 'bg-blue-900 text-white' : 'text-blue-100 hover:bg-blue-600'
+                  pathname === '/settings' ? 'bg-white/15 text-white' : 'text-slate-300 hover:text-white hover:bg-white/10'
                 }`}
               >
                 <Settings size={15} />
@@ -79,7 +83,7 @@ export default function Navbar({ userEmail, userName }: { userEmail: string | nu
               <button
                 onClick={logOut}
                 title="Log out"
-                className="p-1.5 rounded-md text-blue-100 hover:bg-blue-600 transition-colors"
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
               >
                 <LogOut size={15} />
               </button>

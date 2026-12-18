@@ -1,11 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Search, Trophy, Phone, CheckCircle, XCircle, PhoneMissed,
   CalendarClock, AlertTriangle, Loader2, ArrowRight, ShieldAlert, Users, ChevronDown, Radio, Building2,
   MessageSquare, RefreshCw,
 } from 'lucide-react';
+import { perthToday, perthTime } from '@/lib/rosterStatus';
+import { PageHeading } from '@/components/TeamTools';
+import { useRoster } from '@/components/AutomationFlagsBanner';
 import ReliabilityBar from '@/components/ReliabilityBar';
 import Modal from '@/components/Modal';
 import SmsModeBanner from '@/components/SmsModeBanner';
@@ -15,8 +18,8 @@ import {
   Department, CoverCandidate, Shift, SmsConfig, RacePreview, ExtendableCandidate, OverlapConflict,
 } from '@/lib/types';
 import {
-  formatDuration, requiresBreak, BREAK_DURATION_MINUTES, formatDate, WEEKLY_HOURS_CAP_MINUTES, todayStr,
-  shiftDurationMinutes, MIN_SHIFT_MINUTES, minutesUntil, MIN_COVERABLE_MINUTES,
+  formatDuration, requiresBreak, BREAK_DURATION_MINUTES, formatDate, WEEKLY_HOURS_CAP_MINUTES,
+  shiftDurationMinutes, MIN_SHIFT_MINUTES, canOfferShift, MIN_COVERABLE_MINUTES,
 } from '@/lib/shiftUtils';
 import { formatAUMobile } from '@/lib/phone';
 import { formatCost } from '@/lib/wages';
@@ -59,11 +62,14 @@ function costReasonHint(reason: CoverCandidate['cost_reason']): string | undefin
 
 export default function CoverShiftPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
+  const { today } = useRoster();
+  const [scope, setScope] = useState('All');
+  const [fetching, setFetching] = useState(true);
   const [openShifts, setOpenShifts] = useState<Shift[]>([]);
   const [smsConfig, setSmsConfig] = useState<SmsConfig | null>(null);
 
   const [form, setForm] = useState({
-    date: todayStr(),
+    date: perthToday(),
     start_time: '09:00', end_time: '17:00',
     department_id: '', required_role: 'any', notes: '',
   });
@@ -101,11 +107,12 @@ export default function CoverShiftPage() {
   const [deptPickerOpen, setDeptPickerOpen] = useState(false);
 
   const loadOpenShifts = useCallback(async () => {
+    setFetching(true);
     try {
       setOpenShifts(await fetchJson<Shift[]>('/api/shifts?status=open'));
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load open shifts');
-    }
+    } finally { setFetching(false); }
   }, []);
 
   const loadPageData = useCallback(async () => {
@@ -113,7 +120,7 @@ export default function CoverShiftPage() {
       const data = await fetchJson<Department[]>('/api/departments');
       setDepartments(data);
       const firstSelectable = data.find(d => !d.excluded_from_claim_race);
-      if (firstSelectable) setForm(f => ({ ...f, department_id: firstSelectable.id }));
+      if (firstSelectable) setForm(f => f.department_id ? f : { ...f, department_id: firstSelectable.id });
       setLoadError('');
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load departments');
@@ -126,6 +133,15 @@ export default function CoverShiftPage() {
   }, [loadOpenShifts]);
 
   useEffect(() => { loadPageData(); }, [loadPageData]);
+
+  const handledLink = useRef(false);
+  useEffect(() => {
+    if (handledLink.current || !openShifts.length) return;
+    handledLink.current = true;
+    const id = new URLSearchParams(window.location.search).get('shift');
+    const match = openShifts.find(shift => shift.id === id);
+    if (match) match.active_race_id ? viewRace(match) : selectShift(match);
+  }, [openShifts]);
 
   function selectShift(shift: Shift) {
     setSelectedShiftId(shift.id);
@@ -175,16 +191,15 @@ export default function CoverShiftPage() {
     // without this, a race left showing from an earlier shift hid this
     // search's own results, since they only render while raceId is unset.
     setLoading(true); setResult(null); setRaceError(''); setRaceId(null); setPreview(null); setNoStaffAvailable(false);
-    const res = await fetch('/api/cover-shift', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...form, shift_id: selectedShiftId, expand_search: expand }),
-    });
-    const data = await res.json();
-    setLoading(false);
-    // A failed request comes back as { error } — not the CoverResult shape
-    // the rest of this page assumes, so it must never reach setResult.
-    if (!res.ok) { setRaceError(data.error ?? 'Could not find cover for that shift.'); return; }
-    setResult(data);
+    try {
+      const data = await fetchJson<CoverResult>('/api/cover-shift', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...form, shift_id: selectedShiftId, expand_search: expand }),
+      });
+      setResult(data);
+    } catch (err) {
+      setRaceError(err instanceof Error ? err.message : 'Could not find cover for that shift.');
+    } finally { setLoading(false); }
   }
 
   /**
@@ -313,49 +328,64 @@ export default function CoverShiftPage() {
   // hours left either way. Both sides read from the browser's own clock,
   // same as a manager searching "today" late in the evening is comparing
   // against their own "now", not a server's.
-  const notEnoughTimeLeft = minutesUntil(form.date, form.end_time, todayStr(), new Date().toTimeString().slice(0, 5)) < MIN_COVERABLE_MINUTES;
+  const notEnoughTimeLeft = !canOfferShift(form, perthToday(), perthTime());
   const deptName = (id: string) => departments.find(d => d.id === id)?.name ?? '';
   const selectableDepartments = departments.filter(d => !d.excluded_from_claim_race);
   const selectedDept = departments.find(d => d.id === form.department_id) ?? null;
 
+  function clearSelection() {
+    setSelectedShiftId(null);
+    setResult(null);
+    setPreview(null);
+    setRaceId(null);
+    setRaceError('');
+    setNoStaffAvailable(false);
+  }
+
   function pickDepartment(id: string) {
     setForm(f => ({ ...f, department_id: id }));
-    setSelectedShiftId(null);
+    clearSelection();
     setDeptPickerOpen(false);
   }
 
+  const todaysShifts = openShifts.filter(s => s.date === today);
+  const running = openShifts.filter(s => s.active_race_id);
+  const visibleShifts = scope === 'All' ? openShifts : scope === 'Today' ? todaysShifts : running;
+  const locked = loading || previewLoading || starting;
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Find Cover</h1>
-        <p className="text-sm text-slate-500">
-          Pick an open shift, or search a time to bring in extra hands, then start a claim race
-        </p>
-      </div>
-
+    <div className="space-y-5">
+      <PageHeading title="Find cover">
+        <button className="btn-secondary" disabled={locked || fetching} onClick={loadPageData}>
+          <RefreshCw size={15} className={fetching ? 'animate-spin' : ''}/> Refresh shifts
+        </button>
+      </PageHeading>
       <SmsModeBanner config={smsConfig} />
-
       {loadError && <ErrorBanner message={loadError} onRetry={loadPageData} />}
 
-      {/* Open shifts — the entry point for a race */}
-      <div className="card p-5">
-        <div className="flex items-center gap-2 mb-3">
-          <CalendarClock size={16} className="text-slate-400" />
-          <h2 className="font-semibold text-slate-800">Open Shifts</h2>
-          <span className="badge-slate">{openShifts.length}</span>
+      <div className="grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4 items-start">
+      <section className="card min-w-0 overflow-hidden">
+        <div className="p-4 space-y-3">
+          <h2 className="font-semibold flex items-center gap-2"><CalendarClock size={17} className="text-blue-700"/> Open shifts</h2>
+          <div className="switcher">
+            {([['All', openShifts], ['Today', todaysShifts], ['Running', running]] as const).map(([label, list]) =>
+              <button key={label} aria-pressed={scope === label} onClick={() => setScope(label)}>
+                {label} {fetching ? '–' : list.length}
+              </button>)}
+          </div>
         </div>
-
-        {openShifts.length === 0 ? (
-          <p className="text-sm text-slate-400 py-2">
-            No open shifts. Create one on the Shifts page to run a claim race.
+        {fetching || !visibleShifts.length ? (
+          <p className="text-sm text-slate-600 px-4 pb-5" role="status">
+            {fetching ? 'Checking shifts…' : loadError ? 'Could not check open shifts.' :
+              scope === 'Today' ? 'No open shifts today.' : scope === 'Running' ? 'No claim races running.' : 'No open shifts. Use the search form to find extra staff.'}
           </p>
         ) : (
-          <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
-            {openShifts.map(s => {
+          <div className="grid gap-2 pb-3 px-3 max-h-48 lg:max-h-[22rem] overflow-y-auto">
+            {visibleShifts.map(s => {
               const racing = !!s.active_race_id;
               return (
                 <button
-                  key={s.id}
+                  key={s.id} disabled={locked} aria-pressed={selectedShiftId === s.id}
                   onClick={() => racing ? viewRace(s) : selectShift(s)}
                   title={racing ? 'A claim race is already running for this shift — click to watch it' : undefined}
                   className={`text-left p-3 rounded-lg border transition-colors ${
@@ -366,8 +396,8 @@ export default function CoverShiftPage() {
                         : 'border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  <p className="font-medium text-sm text-slate-800 flex items-center gap-1.5">
-                    {formatDate(s.date)} · {s.start_time.slice(0, 5)}–{s.end_time.slice(0, 5)}
+                  <p className="font-medium text-sm text-slate-800 flex flex-wrap items-center gap-1.5">
+                    {s.date === today ? 'Today' : formatDate(s.date)} · {s.start_time.slice(0, 5)}–{s.end_time.slice(0, 5)}
                     {racing && (
                       <span className="badge-amber text-[10px]">
                         <Radio size={10} className="mr-1" /> Race in progress
@@ -383,29 +413,32 @@ export default function CoverShiftPage() {
             })}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Search form — also how to bring in extra hands with no existing
-          shift to cover: fill this in instead of picking one above, and
-          starting a race creates it on the fly. */}
-      <div className="card p-5">
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 items-end">
-          <div>
+      <fieldset disabled={locked} className="card min-w-0 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="font-semibold flex items-center gap-2"><Search size={17} className="text-blue-700"/>
+            {selectedShiftId ? 'Selected shift' : 'Find extra staff'}
+          </h2>
+          {selectedShiftId && <button className="text-sm font-semibold text-blue-700 hover:underline" onClick={clearSelection}>Clear selection</button>}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
+          <div className="col-span-2">
             <label className="label">Date</label>
             <input type="date" className="input" value={form.date}
-              onChange={e => { setForm(f => ({ ...f, date: e.target.value })); setSelectedShiftId(null); }} />
+              onChange={e => { setForm(f => ({ ...f, date: e.target.value })); clearSelection(); }} />
           </div>
-          <div>
-            <label className="label">Start Time</label>
+          <div className="min-w-0 sm:col-span-2">
+            <label className="label">Start time</label>
             <input type="time" className="input" value={form.start_time}
-              onChange={e => { setForm(f => ({ ...f, start_time: e.target.value })); setSelectedShiftId(null); }} />
+              onChange={e => { setForm(f => ({ ...f, start_time: e.target.value })); clearSelection(); }} />
           </div>
-          <div>
-            <label className="label">End Time</label>
+          <div className="min-w-0 sm:col-span-2">
+            <label className="label">End time</label>
             <input type="time" className="input" value={form.end_time}
-              onChange={e => { setForm(f => ({ ...f, end_time: e.target.value })); setSelectedShiftId(null); }} />
+              onChange={e => { setForm(f => ({ ...f, end_time: e.target.value })); clearSelection(); }} />
           </div>
-          <div>
+          <div className="col-span-2 sm:col-span-4">
             <label className="label">Department</label>
             <button
               type="button"
@@ -423,10 +456,10 @@ export default function CoverShiftPage() {
               <ChevronDown size={14} className="text-slate-400 shrink-0" />
             </button>
           </div>
-          <div>
+          <div className="col-span-2">
             <label className="label">Role</label>
             <select className="input" value={form.required_role}
-              onChange={e => { setForm(f => ({ ...f, required_role: e.target.value })); setSelectedShiftId(null); }}>
+              onChange={e => { setForm(f => ({ ...f, required_role: e.target.value })); clearSelection(); }}>
               <option value="any">Any</option>
               <option value="senior">Senior</option>
               <option value="junior">Junior</option>
@@ -454,7 +487,7 @@ export default function CoverShiftPage() {
               <option value={4}>4</option>
             </select>
           </div>
-          <button onClick={() => findCover()} disabled={loading || !form.department_id || underMinimum || notEnoughTimeLeft} className="btn-primary">
+          <button onClick={() => findCover()} disabled={loading || !form.department_id || !form.date || !form.start_time || !form.end_time || underMinimum || notEnoughTimeLeft} className="btn-primary">
             <Search size={16} /> {loading ? 'Searching...' : 'Find Available Staff'}
           </button>
           <p className={`text-sm ${underMinimum ? 'text-red-600' : 'text-slate-500'}`}>
@@ -470,6 +503,7 @@ export default function CoverShiftPage() {
             <AlertTriangle size={15} className="flex-shrink-0 mt-0.5" /> Less than {MIN_COVERABLE_MINUTES / 60} hours remain until this shift ends — try a different time.
           </div>
         )}
+      </fieldset>
       </div>
 
       {raceError && (

@@ -1,6 +1,9 @@
 import { ImageResponse } from 'next/og';
 import { AppIcon } from '@/lib/appIcon';
 
+// Use the WebAssembly renderer across platforms, including Windows builds.
+export const runtime = 'edge';
+
 // A plain route rather than the icon.tsx/apple-icon.tsx convention: those
 // two are fixed to the sizes browsers ask for automatically (favicon,
 // iOS home screen), but the PWA manifest below needs specific declared

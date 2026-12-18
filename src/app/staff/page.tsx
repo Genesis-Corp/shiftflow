@@ -11,6 +11,7 @@ import ReliabilityBar from '@/components/ReliabilityBar';
 import ErrorBanner from '@/components/ErrorBanner';
 import UploadMenu from '@/components/UploadMenu';
 import DropOverlay from '@/components/DropOverlay';
+import { PageHeading, SearchBox, NameMark } from '@/components/TeamTools';
 import StaffName from '@/components/StaffName';
 import { useFileDrop } from '@/lib/useFileDrop';
 import ProgressBar, { ProgressStage } from '@/components/ProgressBar';
@@ -98,6 +99,8 @@ function StaffPageInner() {
   const [loadError, setLoadError] = useState('');
   const [modal, setModal] = useState<'add' | 'edit' | null>(null);
   const [editing, setEditing] = useState<Staff | null>(null);
+  const [status, setStatus] = useState('All');
+  const [department, setDepartment] = useState('');
   const [filter, setFilter] = useState('');
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -547,9 +550,15 @@ function StaffPageInner() {
   const busy = stage !== null || syncing;
   const sheetRowCount = sheet ? sheet.length - 1 : 0;
   const archivedStaff = staff.filter(s => s.archived);
-  const filtered = staff
-    .filter(s => !s.archived)
-    .filter(s => s.name.toLowerCase().includes(filter.toLowerCase()));
+  const directory = staff.filter(s => !s.archived);
+  const activeCount = directory.filter(s => s.active).length;
+  const search = filter.trim().toLowerCase();
+  const phone = search.replace(/\D/g, '');
+  const filtered = directory
+    .filter(s => status === 'All' || s.active === (status === 'Active'))
+    .filter(s => !department || (department === 'none' ? !s.staff_departments?.length
+      : s.staff_departments?.some(d => d.department_id === department)))
+    .filter(s => s.name.toLowerCase().includes(search) || (phone && s.phone?.replace(/\D/g, '').includes(phone)));
 
   const sorted = sortKey
     ? [...filtered].sort((a, b) => {
@@ -569,17 +578,8 @@ function StaffPageInner() {
     <div className="space-y-4" {...dropHandlers}>
       <DropOverlay active={dragging} label="Drop a staff photo, PDF or CSV to import" />
       {stage && <ProgressBar stage={stage} />}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Staff</h1>
-          <p className="text-sm text-slate-500">
-            {staff.filter(s => s.active && !s.archived).length} active / {staff.length - archivedStaff.length} total
-            {archivedStaff.length > 0 && ` · ${archivedStaff.length} archived`}
-          </p>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
-          <input className="input w-full sm:w-48" placeholder="Search staff..." value={filter} onChange={e => setFilter(e.target.value)} />
-          <div className="grid grid-cols-2 sm:flex gap-2">
+      <PageHeading title="Staff">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
             <button onClick={() => setShowArchive(true)} className="btn-secondary justify-center">
               <Archive size={14} /> Archive{archivedStaff.length > 0 && ` (${archivedStaff.length})`}
             </button>
@@ -611,21 +611,35 @@ function StaffPageInner() {
                 },
               ]}
             />
-            <button onClick={openAdd} className="btn-primary justify-center col-span-2 sm:col-auto"><Plus size={16} /> Add Staff</button>
-          </div>
+            <button onClick={openAdd} className="btn-primary justify-center"><Plus size={16} /> Add staff</button>
         </div>
-      </div>
+      </PageHeading>
 
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
 
       {loading ? <p className="text-slate-400">Loading...</p> : loadError ? null : (
         <div className="card overflow-hidden">
+          <div className="flex flex-wrap items-center gap-3 p-3 sm:p-4">
+            <div className="switcher">
+              {(['All', 'Active', 'Inactive'] as const).map((tab, i) => (
+                <button key={tab} aria-pressed={status === tab} onClick={() => setStatus(tab)}>
+                  {tab} <span className="tabular-nums">{[directory.length, activeCount, directory.length - activeCount][i]}</span>
+                </button>
+              ))}
+            </div>
+            <div className="w-full sm:w-56 sm:ml-auto"><SearchBox label="Name or mobile" value={filter} onChange={setFilter}/></div>
+            <select className="input sm:w-48" aria-label="Department" value={department} onChange={e => setDepartment(e.target.value)}>
+              <option value="">All departments</option>
+              {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+              <option value="none">Unassigned</option>
+            </select>
+          </div>
           {/* Columns drop off narrow screens in reverse order of how often a
               manager needs them, so a phone shows a readable four-column
               table rather than seven squashed ones. Everything hidden here
               is still on the staff member's own popup and edit form. */}
           <div className="table-scroll-y">
-          <table className="w-full text-sm">
+          <table className="team-table w-full text-sm">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
                 <SortableHeader label="Name" sortKey="name" active={sortKey === 'name'} dir={sortDir} onClick={toggleSort} />
@@ -641,11 +655,15 @@ function StaffPageInner() {
               {sorted.map(s => (
                 <tr key={s.id} className={`hover:bg-slate-50 transition-colors ${!s.active ? 'opacity-50' : ''}`}>
                   <td className="px-4 py-3 font-medium text-slate-800">
-                    <div><StaffName staffId={s.id} name={s.name} /></div>
+                    <div className="flex items-center gap-3">
+                      <NameMark name={s.name}/>
+                      <div>
+                    <StaffName staffId={s.id} name={s.name} />
+                    {!s.active && <span className="sm:hidden block text-xs text-red-700">Inactive</span>}
                     {ordinaryRateFor(s) !== null ? (
                       <button
                         onClick={() => toggleRateRevealed(s.id)}
-                        className="mt-0.5 flex items-center gap-1 text-xs font-normal text-slate-400 hover:text-slate-600"
+                        className="mt-0.5 flex items-center gap-1 text-xs font-normal text-slate-500 hover:text-blue-700"
                       >
                         {revealedRates.has(s.id) ? (
                           <><EyeOff size={11} /> ${ordinaryRateFor(s)!.toFixed(2)}/hr ordinary</>
@@ -656,6 +674,8 @@ function StaffPageInner() {
                     ) : rateGapReason(s) && (
                       <p className="mt-0.5 text-xs text-amber-500">{rateGapReason(s)}</p>
                     )}
+                      </div>
+                    </div>
                   </td>
                   <td className="px-3 sm:px-4 py-3">
                     <span className={effectiveAgeGroup(s) === 'senior' ? 'badge-blue' : 'badge-amber'}>
@@ -683,10 +703,10 @@ function StaffPageInner() {
                       {s.active ? <><UserCheck size={11} className="mr-1" />Active</> : <><UserX size={11} className="mr-1" />Inactive</>}
                     </button>
                   </td>
-                  <td className="px-3 sm:px-4 py-3">
-                    <div className="flex gap-1">
-                      <button onClick={() => openEdit(s)} className="btn-ghost p-1.5"><Pencil size={14} /></button>
-                      <button onClick={() => archiveStaff(s)} title="Archive" className="btn-ghost p-1.5 text-red-500 hover:bg-red-50"><Archive size={14} /></button>
+                  <td className="px-1 sm:px-4 py-3 w-24">
+                    <div className="flex justify-end">
+                      <button onClick={() => openEdit(s)} className="tool-icon" aria-label={'Edit ' + s.name}><Pencil size={16} /></button>
+                      <button onClick={() => archiveStaff(s)} aria-label={'Archive ' + s.name} title="Archive" className="tool-icon hover:text-red-700 hover:bg-red-50"><Archive size={16} /></button>
                     </div>
                   </td>
                 </tr>

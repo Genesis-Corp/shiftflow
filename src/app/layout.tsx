@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import Navbar from '@/components/Navbar';
 import MobileTabBar from '@/components/MobileTabBar';
-import AutomationFlagsBanner from '@/components/AutomationFlagsBanner';
+import RosterProvider from '@/components/AutomationFlagsBanner';
 import CompleteProfileGate from '@/components/CompleteProfileGate';
 import StaffModalProvider from '@/components/StaffModalProvider';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#1d4ed8',
+  themeColor: '#11243d',
   // Lets content draw into the safe areas around the iPhone's notch/home
   // indicator — required for the env(safe-area-inset-*) padding on
   // MobileTabBar to resolve to anything other than 0.
@@ -51,16 +51,17 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   return (
     <html lang="en">
-      <body className="min-h-screen bg-slate-50">
+      <body className="min-h-screen">
         <StaffModalProvider>
           <Navbar userEmail={user?.email ?? null} userName={managerName} />
-          <AutomationFlagsBanner />
-          <CompleteProfileGate />
-          {/* Extra bottom padding below lg clears the fixed MobileTabBar —
-              without it the last card on every page sits half-hidden behind
-              the bar rather than being unreachable by scroll (it's still
-              reachable), just visually cut off at rest. */}
-          <main className="px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-6">{children}</main>
+          <RosterProvider>
+            <CompleteProfileGate />
+            {/* Extra bottom padding below lg clears the fixed MobileTabBar —
+                without it the last card on every page sits half-hidden behind
+                the bar rather than being unreachable by scroll (it's still
+                reachable), just visually cut off at rest. */}
+            <main className="mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-8 py-4 sm:py-7 pb-28 sm:pb-28 lg:pb-8">{children}</main>
+          </RosterProvider>
           <MobileTabBar userEmail={user?.email ?? null} userName={managerName} />
         </StaffModalProvider>
       </body>

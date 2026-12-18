@@ -494,7 +494,7 @@ export default function WageTable() {
       )}
 
       {/* ── Award base rate ──────────────────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-0" className="card p-4 sm:p-5 scroll-mt-24">
         <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
           <div>
             <h2 className="font-semibold text-slate-800 flex items-center gap-2">
@@ -549,7 +549,7 @@ export default function WageTable() {
       </div>
 
       {/* ── Age brackets & time loadings ─────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-1" className="card p-4 sm:p-5 scroll-mt-24">
         <h2 className="font-semibold text-slate-800 mb-1">Award structure</h2>
         <p className="text-xs text-slate-500 mb-3">
           The age and time-of-week percentages every rate is computed from. Fixed by the enterprise agreement — get
@@ -593,7 +593,7 @@ export default function WageTable() {
       </div>
 
       {/* ── Overtime settings ───────────────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-2" className="card p-4 sm:p-5 scroll-mt-24">
         <h2 className="font-semibold text-slate-800 flex items-center gap-2 mb-1">
           <Clock size={16} className="text-slate-400" /> Overtime Settings
         </h2>
@@ -684,7 +684,7 @@ export default function WageTable() {
       </div>
 
       {/* ── Store name ───────────────────────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-3" className="card p-4 sm:p-5 scroll-mt-24">
         <h2 className="font-semibold text-slate-800 flex items-center gap-2 mb-1">
           <Store size={16} className="text-slate-400" /> Store Name
         </h2>
@@ -709,7 +709,7 @@ export default function WageTable() {
       </div>
 
       {/* ── SMS quiet hours ─────────────────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-4" className="card p-4 sm:p-5 scroll-mt-24">
         <h2 className="font-semibold text-slate-800 flex items-center gap-2 mb-1">
           <Moon size={16} className="text-slate-400" /> SMS Quiet Hours
         </h2>
@@ -752,7 +752,7 @@ export default function WageTable() {
       </div>
 
       {/* ── Public / school holidays ─────────────────────────────────────── */}
-      <div className="card p-5">
+      <div id="store-5" className="card p-4 sm:p-5 scroll-mt-24">
         <div className="flex items-center justify-between mb-1 flex-wrap gap-2">
           <h2 className="font-semibold text-slate-800 flex items-center gap-2">
             <CalendarDays size={16} className="text-slate-400" />

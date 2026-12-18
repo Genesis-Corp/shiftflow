@@ -3,6 +3,7 @@ param(
     [string]$StateDirectory = (Join-Path $env:LOCALAPPDATA 'ShiftFlowSync'),
     [string]$NodePath = (Get-Command node.exe -ErrorAction Stop).Source,
     [ValidateRange(1,60)][int]$Days = 21,
+    [switch]$Scheduled,
     [switch]$DryRun,
     [switch]$PreflightOnly,
     [switch]$SetupSession
@@ -24,7 +25,7 @@ try {
     $configPath = Join-Path $StateDirectory 'configuration.clixml'
     if (!(Test-Path -LiteralPath $configPath)) { throw 'Encrypted configuration missing. Run Set-SyncConfiguration.ps1 as this Windows user.' }
     $config = Import-Clixml -LiteralPath $configPath
-    foreach ($name in @('HUMANFORCE_USERNAME','HUMANFORCE_PASSWORD','SHIFTFLOW_URL','AUTOMATION_TOKEN','DRY_RUN','MAX_DAYS_AHEAD','TARGET_DATE_OFFSET_DAYS','PREFLIGHT_ONLY','SESSION_SETUP','HUMANFORCE_STORAGE_STATE','HUMANFORCE_SESSION_FILE','SHIFTFLOW_PREVIEW_DIRECTORY')) {
+    foreach ($name in @('HUMANFORCE_USERNAME','HUMANFORCE_PASSWORD','SHIFTFLOW_URL','AUTOMATION_TOKEN','DRY_RUN','MAX_DAYS_AHEAD','TARGET_DATE_OFFSET_DAYS','PREFLIGHT_ONLY','SESSION_SETUP','HUMANFORCE_STORAGE_STATE','HUMANFORCE_SESSION_FILE','SHIFTFLOW_PREVIEW_DIRECTORY','SHIFTFLOW_SCHEDULE_DIRECTORY','REQUIRE_RECOVERY')) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
     }
     foreach ($name in @('HUMANFORCE_USERNAME','HUMANFORCE_PASSWORD','SHIFTFLOW_URL','AUTOMATION_TOKEN')) {
@@ -45,6 +46,11 @@ try {
     if ($SetupSession) { $env:HUMANFORCE_SESSION_FILE = $sessionPath }
     $env:SESSION_SETUP = $SetupSession.IsPresent.ToString().ToLowerInvariant()
     $env:DRY_RUN = ($DryRun.IsPresent -or $SetupSession.IsPresent).ToString().ToLowerInvariant()
+    $env:REQUIRE_RECOVERY = $Scheduled.IsPresent.ToString().ToLowerInvariant()
+    $env:SHIFTFLOW_SCHEDULE_DIRECTORY = $null
+    if ($Scheduled -and !$DryRun -and !$PreflightOnly -and !$SetupSession) {
+        $env:SHIFTFLOW_SCHEDULE_DIRECTORY = [IO.Path]::GetFullPath($StateDirectory)
+    }
     $env:SHIFTFLOW_PREVIEW_DIRECTORY = $null
     if ($DryRun -and !$SetupSession) {
         $env:SHIFTFLOW_PREVIEW_DIRECTORY = Join-Path $StateDirectory 'previews'

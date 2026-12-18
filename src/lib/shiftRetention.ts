@@ -1,10 +1,8 @@
 import { addDays, weekBounds } from './shiftUtils';
 
 /**
- * Shifts are kept from the start (Sunday) of LAST week onward. Anything older
- * is history nobody needs, and the database returns at most 1000 rows per
- * query — left unpruned, old shifts fill that cap (the list is ordered by
- * date) and push the current week and the future off the end.
+ * Shifts are kept from the start (Sunday) of LAST week onward. The scheduled import prunes
+ * older history. Roster reads use the same cutoff and fetch every page.
  */
 export function retentionCutoff(today: string): string {
   return weekBounds(addDays(today, -7)).weekStart;
