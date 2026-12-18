@@ -5,6 +5,7 @@ import { Plus, Pencil, Trash2, ShieldCheck, ChevronRight, Users, Star, Ban } fro
 import Modal from '@/components/Modal';
 import ErrorBanner from '@/components/ErrorBanner';
 import ReliabilityBar from '@/components/ReliabilityBar';
+import { PageHeading, SearchBox } from '@/components/TeamTools';
 import StaffName from '@/components/StaffName';
 import { fetchJson } from '@/lib/apiClient';
 import { Department, Staff, AvailabilityTemplate } from '@/lib/types';
@@ -118,76 +119,70 @@ export default function DepartmentsPage() {
     load();
   }
 
+  const [query, setQuery] = useState('');
+  const [rule, setRule] = useState('');
+  const matches = departments.filter(d => d.name.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (!rule || (rule === 'supervisor' ? d.requires_supervisor : d.excluded_from_claim_race)));
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Departments</h1>
-          <p className="text-sm text-slate-500">{departments.length} departments</p>
-        </div>
-        <button onClick={openAdd} className="btn-primary">
-          <Plus size={16} /> Add Department
-        </button>
-      </div>
-
+      <PageHeading title="Departments">
+        <button onClick={openAdd} className="btn-primary"><Plus size={16} /> Add department</button>
+      </PageHeading>
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
-
-      {loading ? (
-        <p className="text-slate-400">Loading...</p>
-      ) : loadError ? null : departments.length === 0 ? (
-        <div className="card p-10 text-center text-slate-400">
-          <p>No departments yet. Add your first one.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {departments.map(d => {
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="w-full sm:w-64"><SearchBox label="Find a department" value={query} onChange={setQuery}/></div>
+        <select className="input sm:w-auto" value={rule} onChange={e => setRule(e.target.value)} aria-label="Department rules">
+          <option value="">All departments</option>
+          <option value="supervisor">Supervisor required</option>
+          <option value="excluded">Excluded from claim race</option>
+        </select>
+        {!loading && !loadError && <span className="text-sm text-slate-600 sm:ml-auto">{matches.length} of {departments.length} departments</span>}
+      </div>
+      {loading ? <p role="status" className="text-slate-500">Loading departments…</p> :
+        loadError ? null : matches.length === 0 ? (
+          <p className="card p-8 text-center text-slate-600">{departments.length ? 'No departments match these filters.' : 'Add your first department to get started.'}</p>
+        ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {matches.map(d => {
             const assigned = staffByDept.get(d.id) ?? [];
+            const active = assigned.filter(s => s.active && !s.archived);
             return (
-              <div key={d.id} className="card overflow-hidden">
-                <div className="p-4 flex items-start justify-between gap-2">
-                  <button
-                    onClick={() => setViewingDeptId(d.id)}
-                    className="flex-1 min-w-0 text-left"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: normalizeDeptColor(d.color) }} />
-                      <p className="font-semibold text-slate-800 truncate">{d.name}</p>
-                      <ChevronRight size={14} className="text-slate-400 shrink-0" />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      <span className="badge-slate">
-                        <Users size={11} className="mr-1" /> {assigned.length} staff
-                      </span>
-                      {d.requires_supervisor && (
-                        <span className="badge-amber">
-                          <ShieldCheck size={11} className="mr-1" /> Supervisor required
-                        </span>
-                      )}
-                      {d.excluded_from_claim_race && (
-                        <span className="badge-slate">
-                          <Ban size={11} className="mr-1" /> Excluded from claim race
-                        </span>
-                      )}
-                      {d.is_default && (
-                        <span className="badge-blue">
-                          <Star size={11} className="mr-1" /> Default
-                        </span>
-                      )}
-                    </div>
+              <section key={d.id} className="card overflow-hidden flex flex-col" style={{ borderTop: '4px solid ' + normalizeDeptColor(d.color) }}>
+                <div className="p-4 flex-1">
+                  <button className="flex items-center justify-between w-full text-left gap-2 font-semibold text-lg hover:text-blue-700" onClick={() => setViewingDeptId(d.id)}>
+                    {d.name} <ChevronRight size={17} className="text-slate-500 shrink-0"/>
                   </button>
-                  <div className="flex gap-1 shrink-0">
-                    <button
-                      onClick={() => setDefault(d)}
-                      title={d.is_default ? 'Unset as default department' : 'Set as default department for new staff'}
-                      className={`btn-ghost p-1.5 ${d.is_default ? 'text-amber-500' : ''}`}
-                    >
-                      <Star size={14} fill={d.is_default ? 'currentColor' : 'none'} />
-                    </button>
-                    <button onClick={() => openEdit(d)} className="btn-ghost p-1.5"><Pencil size={14} /></button>
-                    <button onClick={() => remove(d)} className="btn-ghost p-1.5 text-red-500 hover:bg-red-50"><Trash2 size={14} /></button>
+                  <div className="flex gap-1 flex-wrap mt-2">
+                    <span className="badge-blue">{active.length} active</span>
+                    {d.requires_supervisor && <span className="badge-amber gap-1"><ShieldCheck size={12}/> Supervisor required</span>}
+                    {d.excluded_from_claim_race && <span className="badge-slate gap-1"><Ban size={12}/> Excluded from claim race</span>}
+                    {d.is_default && <span className="badge-amber gap-1"><Star size={12}/> Default</span>}
                   </div>
                 </div>
-              </div>
+                <div className="px-4 pb-4">
+                  <p className="text-xs font-medium text-slate-600 mb-2">Weekly availability · active staff</p>
+                  <div className="grid grid-cols-7 gap-1">
+                    {[1, 2, 3, 4, 5, 6, 0].map(day => {
+                      const count = active.filter(person => availableDaysByStaff.get(person.id)?.has(day)).length;
+                      return <div key={day} className={'text-center py-1.5 rounded-lg ' + (count ? 'bg-blue-50 text-blue-950' : 'bg-slate-50 text-slate-500')}>
+                        <p className="text-[11px]">{DAY_SHORT[day]}</p>
+                        <p className="text-sm font-semibold tabular-nums">{count}</p>
+                      </div>;
+                    })}
+                  </div>
+                </div>
+                <div className="border-t border-slate-100 flex items-center px-3 py-1">
+                  <button className="flex items-center gap-1.5 text-sm text-blue-700 font-semibold mr-auto p-2" onClick={() => setViewingDeptId(d.id)}>
+                    <Users size={15}/> {assigned.length} staff
+                  </button>
+                  <button aria-pressed={!!d.is_default} aria-label={'Default department for new staff, ' + d.name} title="Default department for new staff" onClick={() => setDefault(d)} className="tool-icon">
+                    <Star size={16} className={d.is_default ? 'text-amber-500 fill-current' : ''}/>
+                  </button>
+                  <button aria-label={'Edit ' + d.name} onClick={() => openEdit(d)} className="tool-icon"><Pencil size={16}/></button>
+                  <button aria-label={'Delete ' + d.name} onClick={() => remove(d)} className="tool-icon hover:text-red-700 hover:bg-red-50"><Trash2 size={16}/></button>
+                </div>
+              </section>
             );
           })}
         </div>

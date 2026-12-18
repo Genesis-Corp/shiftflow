@@ -13,11 +13,11 @@ export default function ReliabilityBar({ score, showLabel = true }: Props) {
 
   return (
     <div className="flex items-center gap-2">
-      <div className="flex-1 bg-slate-200 rounded-full h-2 min-w-[60px]">
+      <div className="flex-1 bg-slate-200 rounded-full h-2 min-w-8">
         <div className={`h-2 rounded-full transition-all ${color}`} style={{ width: `${score}%` }} />
       </div>
       {showLabel && (
-        <span className="text-xs text-slate-500 w-16">{score} — {label}</span>
+        <span className="font-semibold tabular-nums text-sm text-slate-800" title={label}>{score}<span className="sr-only"> out of 100, {label}</span></span>
       )}
     </div>
   );

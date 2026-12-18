@@ -7,6 +7,8 @@ import {
   CalendarDays, ChevronLeft, ChevronRight, Pencil, AlertTriangle, Check,
 } from 'lucide-react';
 import ErrorBanner from '@/components/ErrorBanner';
+import { PageHeading, SearchBox } from '@/components/TeamTools';
+import { perthToday } from '@/lib/rosterStatus';
 import StaffName from '@/components/StaffName';
 import { fetchJson } from '@/lib/apiClient';
 import { postJson } from '@/lib/api';
@@ -38,16 +40,6 @@ function formatTimeShort(t: string): string {
   const period = h < 12 ? 'am' : 'pm';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return mStr === '00' ? `${h12}${period}` : `${h12}:${mStr}${period}`;
-}
-
-/** "Aria Benino" -> "Aria B." — the Select Staff grid is packed 3-wide, so a
- *  full surname reliably means an ellipsis; the first initial is normally
- *  still enough to tell two Arias apart. Full name stays in the tooltip. */
-function shortenName(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/);
-  if (parts.length < 2) return parts[0] ?? '';
-  const lastInitial = parts[parts.length - 1][0]?.toUpperCase() ?? '';
-  return `${parts[0]} ${lastInitial}.`;
 }
 
 /** Every date in a calendar month ('YYYY-MM'), in order. Unlike a week-grid
@@ -427,6 +419,12 @@ function MonthHolidayGantt({
 
 function AvailabilityPageInner() {
   const searchParams = useSearchParams();
+  const [search, setSearch] = useState('');
+  const [missingOnly, setMissingOnly] = useState(false);
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [initialLoad, setInitialLoad] = useState(true);
   const [view, setView] = useState<'editor' | 'timeline' | 'holidays'>('editor');
   const [calendarMonth, setCalendarMonth] = useState(todayStr().slice(0, 7));
   const [calendarScale, setCalendarScale] = useState<'month' | 'year'>('month');
@@ -437,7 +435,7 @@ function AvailabilityPageInner() {
   const [loading, setLoading] = useState(false);
   const [allTemplates, setAllTemplates] = useState<AvailabilityTemplate[]>([]);
   const [loadError, setLoadError] = useState('');
-  const [timelineDay, setTimelineDay] = useState<DayOfWeek>(new Date().getDay() as DayOfWeek);
+  const [timelineDay, setTimelineDay] = useState<DayOfWeek>(new Date(perthToday() + 'T00:00:00Z').getUTCDay() as DayOfWeek);
 
   // Time off — Request Day Off / Leave forms, each excluding that person
   // from claim races for the date range on file (see @/lib/eligibility).
@@ -458,13 +456,13 @@ function AvailabilityPageInner() {
         fetchJson<AvailabilityTemplate[]>('/api/availability'),
         fetchJson<StaffLeave[]>('/api/staff-leave'),
       ]);
-      setStaff(staffData.filter(s => s.active));
+      setStaff(staffData.filter(s => s.active && !s.archived));
       setAllTemplates(templateData);
       setLeaveEntries(leaveData);
       setLoadError('');
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load availability data');
-    }
+    } finally { setInitialLoad(false); }
   }
 
   useEffect(() => { load(); }, []);
@@ -635,6 +633,10 @@ function AvailabilityPageInner() {
   }
 
   function loadStaffTemplates(s: Staff) {
+    if (loading || s.id === selectedStaff?.id) return;
+    if (dirty && !confirm('Discard unsaved availability changes for ' + selectedStaff?.name + '?')) return;
+    setDirty(false);
+    setSaveError('');
     setSelectedStaff(s);
     const existing = allTemplates.filter(t => t.staff_id === s.id);
     const map: Record<number, DayTemplate> = {};
@@ -654,19 +656,33 @@ function AvailabilityPageInner() {
     const rows = Object.entries(templates).map(([day, t]) => ({
       day_of_week: Number(day), ...t,
     }));
-    await fetch('/api/availability', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ staff_id: selectedStaff.id, templates: rows.filter(r => r.available) }),
-    });
-    const updated = await fetchJson<AvailabilityTemplate[]>('/api/availability');
-    setAllTemplates(updated);
-    setLoading(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    setSaveError('');
+    try {
+      await fetchJson('/api/availability', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staff_id: selectedStaff.id, templates: rows.filter(r => r.available) }),
+      });
+      setDirty(false);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+      try {
+        setAllTemplates(await fetchJson<AvailabilityTemplate[]>('/api/availability'));
+      } catch {
+        setLoadError('Saved, but the weekly overview could not refresh. Please retry.');
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save availability.');
+    } finally { setLoading(false); }
+  }
+
+  function markChanged() {
+    setSaved(false);
+    setDirty(true);
   }
 
   function applyPreset(preset: { start_time: string; end_time: string }) {
+    markChanged();
     setTemplates(t => {
       const next = { ...t };
       for (let i = 1; i <= 5; i++) { // Mon–Fri
@@ -682,6 +698,10 @@ function AvailabilityPageInner() {
     return { staff: s, days: tpls };
   });
 
+  const matches = staffWithAvail.filter(({ staff: s, days }) =>
+    (!missingOnly || !days.length) && s.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const missingCount = staffWithAvail.filter(row => !row.days.length).length;
+
   // Timeline: everyone's template (if any) for the selected day.
   const timelineHours = useMemo(
     () => Array.from(
@@ -693,7 +713,7 @@ function AvailabilityPageInner() {
   const timelineRows = staff.map(s => ({
     staff: s,
     template: allTemplates.find(t => t.staff_id === s.id && t.day_of_week === timelineDay && t.available) ?? null,
-  }));
+  })).filter(row => !availableOnly || row.template);
 
   // Holidays: one row per staff member who's actually on leave somewhere in
   // the visible month — an empty row for everyone else would just be noise.
@@ -712,47 +732,42 @@ function AvailabilityPageInner() {
   }, [calendarMonth, leaveEntries]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Availability</h1>
-          <p className="text-sm text-slate-500">Set weekly availability templates for each staff member</p>
+    <div className="space-y-4 sm:space-y-5">
+      <PageHeading title="Availability">
+        <div className="switcher">
+          <button aria-pressed={view === 'editor'} onClick={() => setView('editor')}><List size={15}/> Weekly{dirty ? ' *' : ''}</button>
+          <button aria-pressed={view === 'timeline'} onClick={() => setView('timeline')}><GanttChartSquare size={15}/> Timeline</button>
+          <button aria-pressed={view === 'holidays'} onClick={() => setView('holidays')}><CalendarDays size={15}/> Leave</button>
         </div>
-
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-          <button
-            onClick={() => setView('editor')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-              view === 'editor' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <List size={14} /> Editor
-          </button>
-          <button
-            onClick={() => setView('timeline')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-              view === 'timeline' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <GanttChartSquare size={14} /> Daily Timeline
-          </button>
-          <button
-            onClick={() => setView('holidays')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-              view === 'holidays' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <CalendarDays size={14} /> Holidays
-          </button>
-        </div>
-      </div>
-
+      </PageHeading>
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
+      {view !== 'holidays' && (
+        <section className="card p-3 sm:p-4">
+          <div className="flex flex-wrap justify-between items-center gap-1 mb-3">
+            <h2 className="font-semibold">Weekly availability</h2>
+            <p className="text-xs text-slate-600">Select a day to see times. Leave is shown separately.</p>
+          </div>
+          <div className="grid grid-cols-7 gap-1 sm:gap-2">
+            {([1, 2, 3, 4, 5, 6, 0] as DayOfWeek[]).map(day => {
+              const count = staffWithAvail.filter(row => row.days.some(t => t.day_of_week === day)).length;
+              const selected = view === 'timeline' && timelineDay === day;
+              return <button key={day} onClick={() => { setTimelineDay(day); setView('timeline'); }}
+                aria-pressed={selected} aria-label={DAYS[day] + ' timeline, ' + count + ' available'}
+                className={'rounded-lg p-1.5 sm:p-3 sm:flex sm:items-center sm:justify-between ' +
+                  (selected ? 'bg-blue-700 text-white' : 'bg-slate-50 text-slate-700 hover:bg-blue-50')}>
+                <span className="block text-xs sm:text-sm">{DAY_SHORT[day]}</span>
+                <span className="font-semibold text-base sm:text-xl tabular-nums">{initialLoad || loadError ? '–' : count}</span>
+              </button>;
+            })}
+          </div>
+        </section>
+      )}
 
       {view === 'holidays' ? (
         <div className="card p-4">
           <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
-            <h2 className="font-semibold text-slate-800">Staff on Holidays</h2>
+            <div className="flex flex-wrap gap-3 items-center"><h2 className="font-semibold text-slate-800">Leave calendar</h2>
+              <a href="#time-off" className="btn-secondary">Manage time off</a></div>
             <div className="flex items-center gap-3 flex-wrap">
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
                 <button
@@ -835,50 +850,45 @@ function AvailabilityPageInner() {
         </div>
       ) : view === 'editor' ? (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Staff selector — compact grid, name + a set/not-set dot only.
-                The times used to be spelled out here too, which pushed the
-                list a long way down the page for no real benefit: they're
-                already visible in full once a name is selected. */}
-            <div className="card p-4">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Select Staff</p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {staff.map(s => {
-                  const hasTemplate = allTemplates.some(t => t.staff_id === s.id && t.available);
-                  const selected = selectedStaff?.id === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      onClick={() => loadStaffTemplates(s)}
-                      title={s.name}
-                      className={`flex items-center gap-1.5 px-2 py-2 rounded-lg text-left transition-colors ${
-                        selected ? 'bg-blue-600 text-white' : 'hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                          hasTemplate ? (selected ? 'bg-blue-200' : 'bg-green-500') : (selected ? 'bg-blue-300' : 'bg-slate-300')
-                        }`}
-                      />
-                      <span className="text-sm font-medium truncate">{shortenName(s.name)}</span>
-                    </button>
-                  );
-                })}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+            <section className="card min-w-0 overflow-hidden">
+              <div className="p-3 space-y-2 border-b border-slate-100">
+                <SearchBox label="Find staff" value={search} onChange={setSearch}/>
+                <label className="flex items-center gap-2 text-sm text-slate-600 cursor-pointer py-1">
+                  <input type="checkbox" checked={missingOnly} onChange={e => setMissingOnly(e.target.checked)} className="accent-blue-700 w-4 h-4"/>
+                  No available days ({missingCount})
+                </label>
               </div>
-            </div>
+              <div className="max-h-40 lg:max-h-[30rem] overflow-y-auto divide-y divide-slate-100">
+                {matches.map(({ staff: s, days }) => (
+                  <button key={s.id} onClick={() => loadStaffTemplates(s)} aria-pressed={selectedStaff?.id === s.id}
+                    disabled={loading} className={'w-full flex items-center justify-between text-left gap-2 px-4 py-3 text-sm font-medium ' +
+                    (selectedStaff?.id === s.id ? 'bg-blue-50 text-blue-800' : 'hover:bg-slate-50')}>
+                    <span>{s.name}</span>
+                    <span className={days.length ? 'badge-blue shrink-0' : 'badge-slate shrink-0'}>{days.length} {days.length === 1 ? 'day' : 'days'}</span>
+                  </button>
+                ))}
+                {!matches.length && <p className="text-sm p-4 text-slate-500">{initialLoad ? 'Loading staff…' : 'No matching staff.'}</p>}
+              </div>
+            </section>
 
             {/* Editor */}
             <div className="lg:col-span-2">
               {!selectedStaff ? (
-                <div className="card p-10 text-center text-slate-400">Select a staff member to edit their availability</div>
+                <div className="card p-6 lg:p-10">
+                  <div className="w-11 h-11 rounded-xl grid place-items-center bg-blue-50 text-blue-700"><CalendarDays size={21}/></div>
+                  <h2 className="font-semibold text-lg mt-4">Edit a weekly schedule</h2>
+                  <p className="text-sm text-slate-600 my-2">Select a name to set available days and hours, or compare the whole team in the table below.</p>
+                  <button className="btn-secondary mt-2" onClick={() => setView('holidays')}>Check leave calendar</button>
+                </div>
               ) : (
-                <div className="card p-4 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-semibold text-slate-800">{selectedStaff.name}&apos;s Weekly Availability</h2>
-                    <div className="flex gap-2">
-                      <span className="text-xs text-slate-400">Quick fill:</span>
+                <fieldset disabled={loading} onChange={markChanged} className="card min-w-0 p-4 space-y-4">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h2 className="font-semibold text-slate-800">{selectedStaff.name}</h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-slate-600">Fill Mon–Fri</span>
                       {DEFAULT_SLOTS.map(s => (
-                        <button key={s.start_time} onClick={() => applyPreset(s)} className="text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-600">
+                        <button key={s.start_time} onClick={() => applyPreset(s)} className="text-xs px-2 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700">
                           {s.start_time}–{s.end_time}
                         </button>
                       ))}
@@ -890,7 +900,7 @@ function AvailabilityPageInner() {
                       const t = templates[i] ?? { available: false, start_time: '09:00', end_time: '17:00' };
                       return (
                         <div key={i} className={`rounded-lg border p-3 transition-colors ${t.available ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200'}`}>
-                          <div className="flex items-center gap-3">
+                          <div className="flex flex-wrap items-center gap-3">
                             <label className="flex items-center gap-2 w-28 cursor-pointer">
                               <input
                                 type="checkbox"
@@ -901,11 +911,11 @@ function AvailabilityPageInner() {
                               <span className={`text-sm font-medium ${t.available ? 'text-blue-800' : 'text-slate-400'}`}>{day}</span>
                             </label>
                             {t.available && (
-                              <div className="flex items-center gap-2">
-                                <input type="time" className="input w-auto py-1 text-sm" value={t.start_time}
+                              <div className="grid grid-cols-[1fr_auto_1fr] w-full sm:w-auto items-center gap-1.5">
+                                <input aria-label={day + ' start'} type="time" className="input min-w-0 sm:w-auto py-1 px-1 sm:px-3" value={t.start_time}
                                   onChange={e => setTemplates(prev => ({ ...prev, [i]: { ...t, start_time: e.target.value } }))} />
                                 <span className="text-slate-400 text-sm">to</span>
-                                <input type="time" className="input w-auto py-1 text-sm" value={t.end_time}
+                                <input aria-label={day + ' end'} type="time" className="input min-w-0 sm:w-auto py-1 px-1 sm:px-3" value={t.end_time}
                                   onChange={e => setTemplates(prev => ({ ...prev, [i]: { ...t, end_time: e.target.value } }))} />
                               </div>
                             )}
@@ -915,19 +925,20 @@ function AvailabilityPageInner() {
                     })}
                   </div>
 
-                  <button onClick={save} disabled={loading} className="btn-primary w-full">
+                  {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
+                  <button onClick={save} disabled={loading} className="btn-primary w-full justify-center">
                     <Save size={15} /> {saved ? 'Saved!' : loading ? 'Saving...' : 'Save Availability'}
                   </button>
-                </div>
+                </fieldset>
               )}
             </div>
           </div>
 
           {/* Full matrix overview — times, not just a dot */}
           <div className="card p-4">
-            <h2 className="font-semibold text-slate-800 mb-3">Availability Matrix Overview</h2>
+            <h2 className="font-semibold text-slate-800 mb-3">Team availability</h2>
             <div className="table-scroll-y">
-              <table className="w-full text-xs">
+              <table className="team-table w-full text-xs">
                 <thead>
                   <tr>
                     <th className="sticky top-0 z-10 bg-white text-left px-3 py-2 text-slate-500 font-semibold w-36">Staff</th>
@@ -951,7 +962,7 @@ function AvailabilityPageInner() {
                                   {formatTimeShort(t.start_time)}–{formatTimeShort(t.end_time)}
                                 </span>
                               )
-                              : <span className="inline-block w-5 h-5 rounded-full bg-red-100 border border-red-200" title="Not available" />
+                              : <span className="text-slate-400" title="Not available">–</span>
                             }
                           </td>
                         );
@@ -967,25 +978,14 @@ function AvailabilityPageInner() {
         <div className="card p-4">
           <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
             <h2 className="font-semibold text-slate-800">Who&apos;s available — {DAYS[timelineDay]}</h2>
-            <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
-              {DAY_SHORT.map((d, i) => (
-                <button
-                  key={d}
-                  onClick={() => setTimelineDay(i as DayOfWeek)}
-                  className={`px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    timelineDay === i
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-50 border-l border-slate-200 first:border-l-0'
-                  }`}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
+            <label className="flex gap-2 items-center text-sm text-slate-700">
+              <input className="w-4 h-4 accent-blue-700" type="checkbox" checked={availableOnly} onChange={e => setAvailableOnly(e.target.checked)}/>
+              Available only
+            </label>
           </div>
 
-          {staff.length === 0 ? (
-            <p className="text-slate-400 text-center py-8">No active staff.</p>
+          {!timelineRows.length ? (
+            <p className="text-slate-500 text-center py-8">{initialLoad ? 'Loading…' : availableOnly ? 'No available staff for this day.' : 'No active staff.'}</p>
           ) : (
             <div className="overflow-x-auto">
               <div className="min-w-[620px] sm:min-w-[900px]">
@@ -1046,7 +1046,7 @@ function AvailabilityPageInner() {
           without switching tabs — Editor and Daily Timeline don't need
           their own copy of the same form. */}
       {view === 'holidays' && (
-      <div className="card p-4">
+      <div id="time-off" className="card p-4 scroll-mt-24">
         <h2 className="font-semibold text-slate-800 mb-1 flex items-center gap-2">
           <CalendarX size={16} className="text-slate-400" /> Time Off
         </h2>

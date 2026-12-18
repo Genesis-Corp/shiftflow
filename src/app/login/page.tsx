@@ -2,7 +2,7 @@
 
 import { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, Zap } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 /**
@@ -75,16 +75,16 @@ function LoginForm() {
   const isBootstrap = !hasUsers;
 
   return (
-    <div className="flex items-center justify-center min-h-[70vh] px-4">
-      <div className="card w-full max-w-sm p-6">
-        <div className="flex items-center gap-2 mb-1">
-          <ShieldCheck size={20} className="text-blue-600" />
-          <h1 className="text-lg font-bold text-slate-900">ShiftFlow</h1>
+    <div className="flex items-center justify-center min-h-[75vh]">
+      <div className="card w-full max-w-sm p-5 sm:p-7 shadow-lg shadow-slate-900/5">
+        <div className="flex items-center gap-3 mb-4">
+          <span className="grid place-items-center w-10 h-10 rounded-xl bg-blue-700 text-white"><Zap size={22} fill="currentColor" /></span>
+          <h1 className="text-2xl tracking-tight font-bold text-slate-900">ShiftFlow</h1>
         </div>
         <p className="text-sm text-slate-500 mb-5">
           {isBootstrap
             ? 'No account exists yet — set up the first one.'
-            : 'Sign in to continue'}
+            : 'Sign in to manage your store roster.'}
         </p>
 
         <form onSubmit={isBootstrap ? handleBootstrap : handleSignIn} className="space-y-3">
@@ -118,7 +118,7 @@ function LoginForm() {
             </p>
           )}
 
-          <button type="submit" disabled={loading} className="btn-primary w-full justify-center">
+          <button type="submit" disabled={loading} className="btn-primary w-full justify-center min-h-11">
             {loading
               ? <Loader2 size={15} className="animate-spin" />
               : isBootstrap ? 'Create account & sign in' : 'Sign in'}

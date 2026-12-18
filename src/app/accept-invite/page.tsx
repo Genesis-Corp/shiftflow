@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Loader2, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Loader2, Zap, AlertTriangle } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 /**
@@ -64,11 +64,11 @@ export default function AcceptInvitePage() {
   }
 
   return (
-    <div className="flex items-center justify-center min-h-[70vh] px-4">
-      <div className="card w-full max-w-sm p-6">
-        <div className="flex items-center gap-2 mb-1">
-          <ShieldCheck size={18} className="text-blue-600" />
-          <h1 className="font-semibold text-slate-900">Set your password</h1>
+    <div className="flex items-center justify-center min-h-[75vh]">
+      <div className="card w-full max-w-sm p-5 sm:p-7 shadow-lg shadow-slate-900/5">
+        <div className="flex items-center gap-3 mb-4">
+          <span className="grid place-items-center w-10 h-10 rounded-xl bg-blue-700 text-white"><Zap size={22} fill="currentColor" /></span>
+          <h1 className="text-2xl tracking-tight font-bold text-slate-900">Set your password</h1>
         </div>
         <p className="text-xs text-slate-500 mb-4">
           You&apos;re signed in from your invite. Choose a password to finish setting up your account.
@@ -89,7 +89,7 @@ export default function AcceptInvitePage() {
             />
           </div>
           {error && <p className="text-xs text-red-600">{error}</p>}
-          <button type="submit" disabled={saving} className="btn-primary w-full justify-center">
+          <button type="submit" disabled={saving} className="btn-primary w-full justify-center min-h-11">
             {saving ? <Loader2 size={14} className="animate-spin" /> : null} Continue
           </button>
         </form>
