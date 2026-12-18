@@ -21,7 +21,7 @@ describe('incident display in Reliability and Settings', () => {
 
   it('renders mixed historical and current records without dropping any rows', () => {
     const rows = ['no_show', 'legacy_type', null, 'covered'].map((type, index) => ({
-      id: String(index), staff_id: 'staff', date: '2026-12-18',
+      id: String(index), staff_id: 'staff', date: '2026-12-18', created_at: '2026-12-18T01:00:00Z',
       incident_type: type as ReliabilityIncident['incident_type'],
       notes: index === 1 ? 'Historical entry' : undefined,
     }));
