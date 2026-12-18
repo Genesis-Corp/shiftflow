@@ -22,6 +22,7 @@ export function planHumanforceSync(entries: SyncEntry[], staff: { id: string; na
     const key = nameKey(s).replace(/s$/, '');
     // Humanforce calls this Grocery; the existing ShiftFlow department was
     // named Grocery Assistant. Still require exactly one matching department.
+    if (key === 'admin office') return 'office';
     return key === 'grocery assistant' ? 'grocery' : key;
   };
   const scope = new Set(departments.filter(d => !excludedArea(d.name)).map(d => d.id));

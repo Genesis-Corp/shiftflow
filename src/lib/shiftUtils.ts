@@ -100,12 +100,17 @@ export function minutesUntil(targetDate: string, targetTime: string, nowDate: st
   return dayDiff * 24 * 60 + (timeToMinutes(targetTime.slice(0, 5)) - timeToMinutes(nowTime.slice(0, 5)));
 }
 
+/** The three-hour requirement controls offers only. An open shift still
+ * belongs to its original roster, even when the offer window has closed. */
+export function canOfferShift(shift: { date: string; start_time: string; end_time: string }, nowDate: string, nowTime: string) {
+  const overnight = shift.end_time.slice(0, 5) < shift.start_time.slice(0, 5);
+  return minutesUntil(overnight ? addDays(shift.date, 1) : shift.date, shift.end_time, nowDate, nowTime) >= MIN_COVERABLE_MINUTES;
+}
+
 /** A Date's own calendar date, as the device sees it — never toISOString(),
  *  which is always UTC and silently reports the wrong day whenever the
  *  local calendar date and the UTC one don't match (any time outside
- *  UTC+0, for part of the day). The app has no server-side concept of
- *  "today" — every "today" in it is whichever day it is for the person
- *  looking at the screen right now, on their own device. */
+ *  UTC+0, for part of the day). The Humanforce roster uses Perth dates via perthToday(). */
 function formatLocalDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');

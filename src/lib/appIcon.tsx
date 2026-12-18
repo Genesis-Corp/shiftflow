@@ -6,8 +6,8 @@
  */
 const ZAP_PATH = 'M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z';
 
-/** blue-700, the navbar's own background color. */
-const BRAND_BLUE = '#1d4ed8';
+/** Match the bolt tile in the navigation bar. */
+const BRAND_BLUE = '#2563eb';
 
 export function AppIcon({ size, radius = size * 0.22 }: { size: number; radius?: number }) {
   // The bolt is drawn at lucide's native 24x24 grid, scaled up with a small

@@ -2,15 +2,20 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Users, Building2, Calendar, ShieldAlert, TrendingUp, Clock, AlertTriangle, Award, Phone } from 'lucide-react';
-import { formatDate, weekBounds, shiftDurationMinutes, todayStr } from '@/lib/shiftUtils';
+import { Users, Building2, ShieldAlert, Clock, AlertTriangle, Award, Phone, ArrowUpRight, CalendarDays, UsersRound, FileClock, CalendarPlus, ListChecks } from 'lucide-react';
+import { formatDate, weekBounds, shiftDurationMinutes, addDays, canOfferShift } from '@/lib/shiftUtils';
+import { fetchJson } from '@/lib/apiClient';
+import type { Shift, Department, Staff } from '@/lib/types';
+import ErrorBanner from '@/components/ErrorBanner';
+import RosterWeek from '@/components/RosterWeek';
+import { perthTime } from '@/lib/rosterStatus';
+import { useRoster } from '@/components/AutomationFlagsBanner';
 import ReliabilityBar from '@/components/ReliabilityBar';
 import StaffName from '@/components/StaffName';
 import MessageBoard from '@/components/MessageBoard';
 import RosterNotifyButton from '@/components/RosterNotifyButton';
 
 interface Stats {
-  totalStaff: number;
   activeStaff: number;
   departments: number;
   openShifts: number;
@@ -37,26 +42,36 @@ const ATTENTION_FILTERS: { value: AttentionReasonType | 'all'; label: string }[]
 
 export default function Dashboard() {
   const [stats, setStats] = useState<Stats | null>(null);
-  const [openShifts, setOpenShifts] = useState<{ id: string; date: string; start_time: string; end_time: string; departments: { name: string } }[]>([]);
+  const [openShifts, setOpenShifts] = useState<Shift[]>([]);
   const [needsAttention, setNeedsAttention] = useState<AttentionStaff[]>([]);
   const [highAchievers, setHighAchievers] = useState<HighAchiever[]>([]);
   const [attentionFilter, setAttentionFilter] = useState<AttentionReasonType | 'all'>('all');
-  const today = todayStr();
+  const { today, revision, refresh, days } = useRoster();
+  const weekBlocked = !days || Object.values(days).some(d => d.latest.roster_date <= weekBounds(today).weekEnd && d.latest.flags.length);
+  const [focus, setFocus] = useState('');
+  const selected = focus > today && focus <= addDays(today, 6) ? focus : today;
+  const [roster, setRoster] = useState<Shift[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, cache: 'no-store' } as const;
+    setLoading(true);
     async function load() {
-      const [staffRes, deptRes, shiftsRes] = await Promise.all([
-        fetch('/api/staff'),
-        fetch('/api/departments'),
-        fetch('/api/shifts'),
+      const [staff, depts, shifts] = await Promise.all([
+        fetchJson<Staff[]>('/api/staff', options),
+        fetchJson<Department[]>('/api/departments', options),
+        fetchJson<Shift[]>('/api/shifts', options),
       ]);
-      const [staff, depts, shifts] = await Promise.all([staffRes.json(), deptRes.json(), shiftsRes.json()]);
-
-      const open = (shifts ?? []).filter((s: { status: string }) => s.status === 'open');
-      const todayCount = (shifts ?? []).filter((s: { date: string }) => s.date === today).length;
+      if (controller.signal.aborted) return;
+      setRoster(shifts);
+      setError('');
+      const time = perthTime();
+      const open = shifts.filter(s => s.status === 'open' && canOfferShift(s, today, time));
+      const todayCount = shifts.filter(s => s.date === today && s.status !== 'cancelled').length;
 
       setStats({
-        totalStaff: staff?.length ?? 0,
         activeStaff: (staff ?? []).filter((s: { active: boolean }) => s.active).length,
         departments: depts?.length ?? 0,
         openShifts: open.length,
@@ -77,6 +92,9 @@ export default function Dashboard() {
         );
       }
 
+      // Missing days make a zero-hour staff warning unreliable.
+      const weekComplete = !weekBlocked && Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
+        .every(date => shifts.some(s => s.date === date && s.status === 'covered'));
       const attention: AttentionStaff[] = [];
       const achievers: HighAchiever[] = [];
       for (const s of (staff ?? []) as { id: string; name: string; active: boolean; phone?: string; phone_e164?: string; reliability_score: number; sms_opt_out?: boolean }[]) {
@@ -94,98 +112,104 @@ export default function Dashboard() {
         if (s.sms_opt_out) reasons.push({ type: 'opted_out', label: 'Opted out of SMS — won’t be offered shifts by text' });
         if (score < LOW_RELIABILITY_THRESHOLD) reasons.push({ type: 'low_reliability', label: 'Low reliability' });
         if (minutes > NEEDS_ATTENTION_HOURS_CAP) reasons.push({ type: 'overworked', label: `${(minutes / 60).toFixed(1)}h rostered this week` });
-        if (minutes === 0) reasons.push({ type: 'no_shifts', label: 'No shifts rostered this week' });
+        if (minutes === 0 && weekComplete) reasons.push({ type: 'no_shifts', label: 'No shifts rostered this week' });
         if (reasons.length) attention.push({ id: s.id, name: s.name, reasons });
         if (score > HIGH_ACHIEVER_THRESHOLD) achievers.push({ id: s.id, name: s.name, score });
       }
       setNeedsAttention(attention);
       setHighAchievers(achievers.sort((a, b) => b.score - a.score));
     }
-    load();
-  }, [today]);
+    load().catch(err => {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load the dashboard.');
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [today, revision, weekBlocked]);
 
   const cards = [
-    { href: '/staff', icon: Users, label: 'Total Staff', value: stats?.totalStaff, sub: `${stats?.activeStaff} active`, color: 'text-blue-600 bg-blue-50' },
-    { href: '/departments', icon: Building2, label: 'Departments', value: stats?.departments, sub: 'Manage departments', color: 'text-purple-600 bg-purple-50' },
-    { href: '/shifts', icon: Calendar, label: "Today's Shifts", value: stats?.todayShifts, sub: `${stats?.openShifts} open total`, color: 'text-green-600 bg-green-50' },
-    { href: '/cover-shift', icon: ShieldAlert, label: 'Open Shifts', value: stats?.openShifts, sub: 'Needs covering', color: 'text-red-600 bg-red-50' },
+    { href: '/shifts?date=' + today, icon: CalendarDays, label: 'Shifts today', value: stats?.todayShifts, color: 'text-blue-700 bg-blue-50' },
+    { href: '/cover-shift', icon: ShieldAlert, label: 'Needs cover', value: stats?.openShifts, color: 'text-orange-700 bg-orange-50' },
+    { href: '/staff', icon: Users, label: 'Active staff', value: stats?.activeStaff, color: 'text-teal-700 bg-teal-50' },
+    { href: '/departments', icon: Building2, label: 'Departments', value: stats?.departments, color: 'text-indigo-700 bg-indigo-50' },
   ];
+  const dayShifts = (roster ?? []).filter(s => s.date === selected && s.status !== 'cancelled');
+  const counts = new Map<string, number>();
+  for (const s of dayShifts) {
+    const name = s.departments?.name ?? 'Unassigned';
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const groupCounts = [...counts].sort((a,b) => b[1] - a[1]);
+  const peak = groupCounts[0]?.[1] || 1;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
+    <div className="space-y-4 sm:space-y-5">
+      <header className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-          <p className="text-slate-500 text-sm mt-1">{formatDate(today)} — Shift management overview</p>
+          <p className="eyebrow">{formatDate(today)} · Perth</p>
+          <h1 className="page-title">Store overview</h1>
         </div>
         <RosterNotifyButton />
-      </div>
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {cards.map(({ href, icon: Icon, label, value, sub, color }) => (
-          <Link key={href} href={href} className="card p-4 hover:shadow-md transition-shadow">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-sm text-slate-500">{label}</p>
-                <p className="text-3xl font-bold text-slate-900 mt-1">{value ?? '—'}</p>
-                <p className="text-xs text-slate-400 mt-1">{sub}</p>
-              </div>
-              <div className={`p-2 rounded-lg ${color}`}>
-                <Icon size={20} />
-              </div>
+      </header>
+      {error && <ErrorBanner message={error} onRetry={refresh} />}
+      {error && roster && <p className="text-sm text-amber-800">Showing the last saved view. Refresh before acting on it.</p>}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+        {cards.map(({ href, icon: Icon, label, value, color }) => (
+          <Link key={href} href={href} className="card flex items-center gap-2.5 sm:gap-4 p-3 sm:p-4 hover:border-blue-300 transition-colors">
+            <div className={`grid place-items-center h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl ${color}`}><Icon size={20} /></div>
+            <div>
+              <p className="text-xs sm:text-sm font-medium text-slate-600">{label}</p>
+              <p className="text-2xl leading-tight font-semibold tracking-tight text-slate-900 tabular-nums">{value ?? '–'}</p>
             </div>
+            <ArrowUpRight size={16} className="ml-auto hidden sm:block text-slate-400" />
           </Link>
         ))}
       </div>
+      <RosterWeek shifts={roster} selected={selected} onSelect={setFocus} loading={loading} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="card p-4">
-          <div className="flex items-center gap-2 mb-3">
-            <Clock size={16} className="text-red-500" />
-            <h2 className="font-semibold text-slate-800">Open Shifts</h2>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
+        <section className="card p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <h2 className="flex gap-2 items-center font-semibold"><UsersRound size={17} className="text-blue-600" /> Shifts by department</h2>
+            <span className="text-xs text-slate-500">{formatDate(selected)}</span>
           </div>
-          {openShifts.length === 0 ? (
-            <p className="text-slate-400 text-sm">No open shifts</p>
-          ) : (
-            <div className="space-y-2">
-              {openShifts.map(s => (
-                <div key={s.id} className="flex items-center justify-between py-2 border-b border-slate-100 last:border-0">
-                  <div>
-                    <p className="text-sm font-medium text-slate-700">{s.departments?.name}</p>
-                    <p className="text-xs text-slate-400">{formatDate(s.date)}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm text-slate-700">{s.start_time} – {s.end_time}</p>
-                    <Link href="/cover-shift" className="text-xs text-blue-600 hover:underline">Find cover →</Link>
-                  </div>
+          <div className="space-y-3 max-h-60 overflow-y-auto pr-2">
+            {groupCounts.map(([name, n]) => (
+              <div key={name} className="grid grid-cols-[40%_1fr_2rem] items-center gap-2 text-sm">
+                <span className="text-slate-700">{name}</span>
+                <div className="rounded-lg h-2 bg-slate-100"><div className="rounded-lg h-full bg-blue-500" style={{width: (n / peak * 100) + '%'}} /></div>
+                <span className="text-right tabular-nums font-semibold">{n}</span>
+              </div>
+            ))}
+            {!groupCounts.length && <p className="text-slate-600 text-sm">{!roster ? (loading ? 'Loading…' : 'Roster unavailable') : 'No active shifts saved for this date.'}</p>}
+          </div>
+        </section>
+        <section className="card p-4 sm:p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="flex items-center gap-2 font-semibold"><Clock size={17} className="text-orange-600" /> Open for cover</h2>
+            <Link href="/cover-shift" className="text-sm font-medium text-blue-700">Find cover</Link>
+          </div>
+          {openShifts.length === 0 && <p className="text-slate-600 text-sm">{!roster ? (loading ? 'Loading…' : 'Roster unavailable') : 'No shifts currently eligible for cover.'}</p>}
+          <div className="divide-y divide-slate-100">
+            {openShifts.map(s => (
+              <Link key={s.id} href={'/cover-shift?shift=' + s.id} className="flex items-center justify-between gap-3 py-3 text-sm hover:text-blue-700">
+                <div className="min-w-0"><p className="font-medium">{s.departments?.name}</p>
+                  <p className="text-xs text-slate-500">{s.date === today ? 'Today' : formatDate(s.date)}</p>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="card p-4">
-          <div className="flex items-center gap-2 mb-3">
-            <TrendingUp size={16} className="text-green-500" />
-            <h2 className="font-semibold text-slate-800">Quick Actions</h2>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { href: '/cover-shift', label: 'Find Cover', desc: 'For open shifts' },
-              { href: '/shifts', label: 'Add Shift', desc: 'Create new shift' },
-              { href: '/staff', label: 'Add Staff', desc: 'New team member' },
-              { href: '/availability', label: 'Availability', desc: 'View matrix' },
-              { href: '/reliability', label: 'Log Incident', desc: 'No-show / no-answer' },
-              { href: '/departments', label: 'Departments', desc: 'Manage areas' },
-            ].map(({ href, label, desc }) => (
-              <Link key={href} href={href} className="p-3 rounded-lg bg-slate-50 hover:bg-slate-100 transition-colors">
-                <p className="text-sm font-medium text-slate-700">{label}</p>
-                <p className="text-xs text-slate-400">{desc}</p>
+                <div className="flex gap-2 items-center tabular-nums whitespace-nowrap">{s.start_time.slice(0,5)} – {s.end_time.slice(0,5)} <ArrowUpRight size={15} /></div>
               </Link>
             ))}
           </div>
-        </div>
+        </section>
       </div>
+      <nav className="card grid grid-cols-2 md:grid-cols-4 gap-1 p-2" aria-label="Quick actions">
+        {[
+          { href: '/cover-shift', icon: ShieldAlert, label: 'Find cover' },
+          { href: '/shifts?add=1', icon: CalendarPlus, label: 'Add shift' },
+          { href: '/availability', icon: ListChecks, label: 'Availability' },
+          { href: '/reliability', icon: FileClock, label: 'Log incident' },
+        ].map(({ href, icon: Icon, label }) => (
+          <Link key={href} href={href} className="btn-ghost px-3 py-3 text-sm"><Icon size={16} className="text-blue-600"/>{label}</Link>
+        ))}
+      </nav>
 
       <MessageBoard />
 
@@ -219,7 +243,7 @@ export default function Dashboard() {
               );
             }
             return (
-              <div className="space-y-2">
+              <div className="space-y-2 max-h-96 overflow-auto">
                 {filtered.map(s => (
                   <div key={s.id} className="flex items-start justify-between gap-2 py-2 border-b border-slate-100 last:border-0">
                     <StaffName staffId={s.id} name={s.name} className="text-sm font-medium text-slate-700" />
@@ -248,7 +272,7 @@ export default function Dashboard() {
           {highAchievers.length === 0 ? (
             <p className="text-slate-400 text-sm">Nobody above {HIGH_ACHIEVER_THRESHOLD} reliability yet.</p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2 max-h-96 overflow-auto">
               {highAchievers.map(s => (
                 <div key={s.id} className="flex items-center justify-between gap-3 py-2 border-b border-slate-100 last:border-0">
                   <StaffName staffId={s.id} name={s.name} className="text-sm font-medium text-slate-700 flex-shrink-0" />

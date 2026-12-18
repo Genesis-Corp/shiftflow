@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Search, Trophy, Phone, CheckCircle, XCircle, PhoneMissed,
   CalendarClock, AlertTriangle, Loader2, ArrowRight, ShieldAlert, Users, ChevronDown, Radio, Building2,
   MessageSquare, RefreshCw,
 } from 'lucide-react';
+import { perthToday, perthTime } from '@/lib/rosterStatus';
 import ReliabilityBar from '@/components/ReliabilityBar';
 import Modal from '@/components/Modal';
 import SmsModeBanner from '@/components/SmsModeBanner';
@@ -15,8 +16,8 @@ import {
   Department, CoverCandidate, Shift, SmsConfig, RacePreview, ExtendableCandidate, OverlapConflict,
 } from '@/lib/types';
 import {
-  formatDuration, requiresBreak, BREAK_DURATION_MINUTES, formatDate, WEEKLY_HOURS_CAP_MINUTES, todayStr,
-  shiftDurationMinutes, MIN_SHIFT_MINUTES, minutesUntil, MIN_COVERABLE_MINUTES,
+  formatDuration, requiresBreak, BREAK_DURATION_MINUTES, formatDate, WEEKLY_HOURS_CAP_MINUTES,
+  shiftDurationMinutes, MIN_SHIFT_MINUTES, canOfferShift, MIN_COVERABLE_MINUTES,
 } from '@/lib/shiftUtils';
 import { formatAUMobile } from '@/lib/phone';
 import { formatCost } from '@/lib/wages';
@@ -63,7 +64,7 @@ export default function CoverShiftPage() {
   const [smsConfig, setSmsConfig] = useState<SmsConfig | null>(null);
 
   const [form, setForm] = useState({
-    date: todayStr(),
+    date: perthToday(),
     start_time: '09:00', end_time: '17:00',
     department_id: '', required_role: 'any', notes: '',
   });
@@ -126,6 +127,15 @@ export default function CoverShiftPage() {
   }, [loadOpenShifts]);
 
   useEffect(() => { loadPageData(); }, [loadPageData]);
+
+  const handledLink = useRef(false);
+  useEffect(() => {
+    if (handledLink.current || !openShifts.length) return;
+    handledLink.current = true;
+    const id = new URLSearchParams(window.location.search).get('shift');
+    const match = openShifts.find(shift => shift.id === id);
+    if (match) match.active_race_id ? viewRace(match) : selectShift(match);
+  }, [openShifts]);
 
   function selectShift(shift: Shift) {
     setSelectedShiftId(shift.id);
@@ -313,7 +323,7 @@ export default function CoverShiftPage() {
   // hours left either way. Both sides read from the browser's own clock,
   // same as a manager searching "today" late in the evening is comparing
   // against their own "now", not a server's.
-  const notEnoughTimeLeft = minutesUntil(form.date, form.end_time, todayStr(), new Date().toTimeString().slice(0, 5)) < MIN_COVERABLE_MINUTES;
+  const notEnoughTimeLeft = !canOfferShift(form, perthToday(), perthTime());
   const deptName = (id: string) => departments.find(d => d.id === id)?.name ?? '';
   const selectableDepartments = departments.filter(d => !d.excluded_from_claim_race);
   const selectedDept = departments.find(d => d.id === form.department_id) ?? null;

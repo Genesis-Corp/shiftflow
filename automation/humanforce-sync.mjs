@@ -94,11 +94,123 @@ async function exportReport(popup, format) {
   return bytes;
 }
 
+// Freeze the calendar at launch, even if a catch-up spans Perth midnight.
+export function scanDates(config, now, gaps) {
+  const dates = Array.from({ length: config.max }, (_, i) => perthDate(config.offset + i, now));
+  if (!gaps) return dates;
+  if (gaps.today !== perthDate(0, now) || !Array.isArray(gaps.missing)) {
+    throw new Error('Could not confirm the recovery date window.');
+  }
+  return dates.slice(0, 3).filter(date => gaps.missing.includes(date));
+}
+
+// Only retry the read, never the database request. An empty report tomorrow
+// may just be unpublished, but today needs a second look before we move on.
+export async function readDay(date, today, read, pause = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const report = await read(attempt === 1);
+      if (report || date !== today || attempt) return report;
+    } catch (e) {
+      if (attempt || e instanceof HumanVerificationRequired) throw e;
+    }
+    log('retry_report', { date });
+    await pause(3000);
+  }
+}
+
+async function downloadDay(page, date, allowPdf) {
+  await setDate(page, date);
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByText('Print Preview', { exact: true }).click()]);
+  try {
+    await popup.waitForLoadState();
+    const state = await Promise.any([
+      popup.getByText(/did not produce any significant content/i).waitFor({ state: 'visible', timeout: 30000 }).then(() => 'empty'),
+      popup.getByText(/Daily Staff Coverage By Role/).first().waitFor({ state: 'visible', timeout: 30000 }).then(() => 'populated'),
+    ]);
+    if (state === 'empty') return null;
+    try { return { format: 'csv', bytes: await exportReport(popup, 'csv') }; }
+    catch (error) {
+      if (!allowPdf) throw error;
+      log('csv_export_unavailable', { date });
+      return { format: 'pdf', bytes: await exportReport(popup, 'pdf') };
+    }
+  } finally { await popup.close().catch(() => {}); }
+}
+
+export async function scanReports(dates, today, read, apply, reportIssue) {
+  let checked = 0, review = false, failed = 0;
+  for (const date of dates) {
+    log('checking', { date });
+    let report;
+    try { report = await read(date); }
+    catch (error) {
+      if (error instanceof HumanVerificationRequired) throw error;
+      await reportIssue(date, 'export');
+      failed++;
+      continue;
+    }
+    if (!report) {
+      log('unpublished', { date });
+      if (date === today) {
+        await reportIssue(date, 'unpublished');
+        review = true;
+      }
+      continue;
+    }
+    // Invalid CSV never falls back to PDF or prevents checking later dates.
+    if (report.format === 'csv') {
+      try { parseHumanforceCsv(report.bytes.toString('utf8'), date, report.site); }
+      catch {
+        await reportIssue(date, 'validation');
+        failed++;
+        continue;
+      }
+    }
+    // An uncertain POST stops the run. It must never be blindly replayed.
+    const result = await apply(date, report);
+    if (result.date !== date || typeof result.can_apply !== 'boolean' || !Array.isArray(result.flags)) {
+      throw new Error('Invalid reconciliation receipt.');
+    }
+    if (!result.can_apply || result.flags.length || report.format !== 'csv') review = true;
+    checked++;
+  }
+  return { checked, failed, review };
+}
+
+export function recoveryOnly(previous, now) {
+  // A missed morning launch must not replace edits or sick calls made during trading.
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Australia/Perth', hour: '2-digit', hourCycle: 'h23' }).format(now));
+  const minutes = hour * 60 + now.getUTCMinutes();
+  return previous === perthDate(0, now) || minutes < 300 || minutes >= 345;
+}
+
+async function scheduledScan(config, env, now) {
+  if (config.dryRun || !env.SHIFTFLOW_SCHEDULE_DIRECTORY) return {};
+  const marker = path.join(env.SHIFTFLOW_SCHEDULE_DIRECTORY, 'full-scan-date.txt');
+  let previous;
+  try { previous = await readFile(marker, 'utf8'); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (!recoveryOnly(previous, now)) return { marker };
+  return { gaps: await requestSync(config, env, 'gaps') };
+}
+
 export async function main(env = process.env) {
   const config = configuration(env);
   // Never send exports to an old deployment with the unsafe PDF importer.
-  await requestSync(config, env, 'roster-csv');
+  const readiness = await requestSync(config, env, 'roster-csv');
+  if ((env.SHIFTFLOW_SCHEDULE_DIRECTORY || env.REQUIRE_RECOVERY === 'true') && readiness.supportsEmptyOnly !== true) {
+    throw new Error('Deploy the ShiftFlow recovery endpoints before updating the Windows task.');
+  }
   if (env.PREFLIGHT_ONLY === 'true') { log('preflight_ok'); return; }
+  const now = new Date(), today = perthDate(0, now);
+  const { marker, gaps } = await scheduledScan(config, env, now);
+  const dates = scanDates(config, now, gaps);
+  if (!dates.length) { log('no_gaps', { today }); return; }
+  async function issue(date, reason) {
+    log('report_issue', { date, reason });
+    if (!config.dryRun) await requestSync(config, env, 'gaps', { date, reason });
+  }
   const setupSession = env.SESSION_SETUP === 'true';
   if (setupSession && !env.HUMANFORCE_SESSION_FILE) throw new Error('Encrypted session destination is required.');
   // Keep a verified session in the same normal browser mode used at setup.
@@ -107,9 +219,8 @@ export async function main(env = process.env) {
   const browser = await chromium.launch({ headless: !setupSession && !savedSession,
     ...(savedSession && !setupSession && !config.dryRun ? { args: ['--start-minimized'] } : {}) });
   let stage = 'login';
-  let review = false, checked = 0;
   try {
-    const context = await browser.newContext({ acceptDownloads: true, ...sessionOptions(env) });
+    const context = await browser.newContext({ acceptDownloads: true, timezoneId: 'Australia/Perth', ...sessionOptions(env) });
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     if (setupSession) log('verification_window_open', { message: 'Complete Humanforce verification in the browser. Session setup does not import rosters.' });
@@ -120,48 +231,41 @@ export async function main(env = process.env) {
     if (setupSession) { log('encrypted_session_saved'); return; }
     stage = 'report_settings';
     if (!(await page.locator('#reportDate').isVisible())) await page.getByText('Settings', { exact: true }).click();
-    for (let i = 0; i < config.max; i++) {
-      const date = perthDate(config.offset + i);
-      log('checking', { date });
-      stage = 'report_date';
-      await setDate(page, date);
-      const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByText('Print Preview', { exact: true }).click()]);
-      try {
-        await popup.waitForLoadState();
-        const state = await Promise.any([
-          popup.getByText(/did not produce any significant content/i).waitFor({ state: 'visible', timeout: 30000 }).then(() => 'empty'),
-          popup.getByText(/Daily Staff Coverage By Role/).first().waitFor({ state: 'visible', timeout: 30000 }).then(() => 'populated'),
-        ]);
-        if (state === 'empty') { log('unpublished', { date }); continue; }
-        stage = 'export';
-        let format = 'csv', bytes;
-        try { bytes = await exportReport(popup, 'csv'); }
-        catch { log('csv_export_unavailable', { date }); format = 'pdf'; bytes = await exportReport(popup, 'pdf'); }
-        // Invalid CSV data stops the run; it must never silently become a PDF import.
-        stage = 'validation';
-        if (format === 'csv') parseHumanforceCsv(bytes.toString('utf8'), date, config.site);
-        stage = 'reconciliation';
-        const result = await requestSync(config, env, `roster-${format}`, {
-          date, dryRun: config.dryRun, ...(format === 'csv' ? { csv: bytes.toString('utf8') } : { pdf: bytes.toString('base64') }),
-        });
-        if (config.dryRun && env.SHIFTFLOW_PREVIEW_DIRECTORY) {
-          await writeFile(path.join(env.SHIFTFLOW_PREVIEW_DIRECTORY, `${date}.json`), JSON.stringify(result, null, 2));
-        }
-        review ||= !!result.flags?.length;
-        checked++;
-        log('day_complete', { date, format, dry_run: config.dryRun, shifts_created: result.shifts_created,
-          shifts_deleted: result.shifts_deleted, proposed_deletions: result.proposed_deletions,
-          proposed_shifts: result.proposed_shifts, duplicates: result.duplicates, flags: result.flags?.length ?? 0 });
-      } finally { await popup.close(); }
-    }
-    if (!checked) throw new Error('No published source dates were validated; scheduling cannot be enabled.');
-    log('complete', { days_checked: checked, needs_review: review, dry_run: config.dryRun });
-    if (review) process.exitCode = 2;
+    // Write under the launcher's exclusive lock after login, before any
+    // mutation. Later triggers only check for gaps.
+    if (marker) await writeFile(marker, today);
+    stage = 'reports';
+    const summary = await scanReports(dates, today, async date => {
+      const report = await readDay(date, today, retry => downloadDay(page, date, retry));
+      return report && { ...report, site: config.site };
+    }, async (date, { format, bytes }) => {
+      stage = 'reconciliation';
+      const result = await requestSync(config, env, 'roster-' + format, {
+        date, dryRun: config.dryRun, emptyOnly: Boolean(gaps),
+        ...(format === 'csv' ? { csv: bytes.toString('utf8') } : { pdf: bytes.toString('base64') }),
+      });
+      if (result.dry_run !== config.dryRun || (!config.dryRun && result.can_apply && !result.run_id)) {
+        throw new Error('Could not confirm the import receipt.');
+      }
+      if (config.dryRun && env.SHIFTFLOW_PREVIEW_DIRECTORY) {
+        await writeFile(path.join(env.SHIFTFLOW_PREVIEW_DIRECTORY, date + '.json'), JSON.stringify(result, null, 2));
+      }
+      log('day_complete', { date, format, dry_run: config.dryRun, shifts_created: result.shifts_created,
+        shifts_deleted: result.shifts_deleted, proposed_deletions: result.proposed_deletions,
+        proposed_shifts: result.proposed_shifts, duplicates: result.duplicates, flags: result.flags?.length ?? 0 });
+      stage = 'reports';
+      return result;
+    }, issue);
+    log('complete', { days_checked: summary.checked, failed: summary.failed, needs_review: summary.review, dry_run: config.dryRun });
+    if (summary.failed || (!summary.checked && !gaps)) throw new Error('Some reports failed or no published dates were validated.');
+    if (summary.review) process.exitCode = 2;
   } catch (error) {
-    // Do not write page HTML, screenshots, roster data or credentials to diagnostics.
+    if (stage === 'login' && !setupSession) {
+      await issue(dates[0], error instanceof HumanVerificationRequired ? 'verification' : 'login').catch(() => log('issue_logging_failed'));
+    }
     if (error instanceof HumanVerificationRequired) throw error;
-    const reason = error instanceof Error ? error.message.split('\n')[0].slice(0, 240) : 'Unknown failure';
-    throw new Error(`Humanforce sync stopped at ${stage}: ${reason}. No further dates processed.`);
+    // Browser errors can include DOM text or names. Keep only the stage.
+    throw new Error('Humanforce sync stopped at ' + stage + '. Check the daily log and roster status.');
   } finally { await browser.close(); }
 }
 

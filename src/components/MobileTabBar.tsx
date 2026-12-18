@@ -112,7 +112,7 @@ export default function MobileTabBar({ userEmail, userName }: { userEmail: strin
       )}
 
       <nav
-        className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white border-t border-slate-200"
+        className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white shadow-[0_-4px_24px_#1029430a] border-t border-slate-200"
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         <div className="grid grid-cols-5">
@@ -122,8 +122,9 @@ export default function MobileTabBar({ userEmail, userName }: { userEmail: strin
               <Link
                 key={href}
                 href={href}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium transition-colors ${
-                  active ? 'text-blue-600' : 'text-slate-500'
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-1 py-3 text-[11px] font-medium transition-colors ${
+                  active ? 'text-blue-700 bg-blue-50 font-bold' : 'text-slate-500'
                 }`}
               >
                 <Icon size={20} />
@@ -134,7 +135,7 @@ export default function MobileTabBar({ userEmail, userName }: { userEmail: strin
           <button
             onClick={() => setMoreOpen(o => !o)}
             aria-expanded={moreOpen}
-            className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium transition-colors ${
+            className={`flex flex-col items-center justify-center gap-1 py-3 text-[11px] font-medium transition-colors ${
               moreOpen || moreActive ? 'text-blue-600' : 'text-slate-500'
             }`}
           >
